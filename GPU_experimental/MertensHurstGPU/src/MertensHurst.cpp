@@ -294,7 +294,7 @@ Int64 MertensComputer::compute(UInt128 n, bool profile, UInt64 segmentCap,
 
     std::vector<UInt128> partialArgs128(1, UInt128(0));
 
-    std::vector<UInt64> qcache(2*mx+2, 0);
+    std::vector<UInt64> qcache(2ULL*mx+2, 0);
 
     initializeBounds(n, u, initialSieve.data(),
                      partialArgs128, partialArgs, nusVec, kappas, kappas2,
@@ -356,7 +356,7 @@ Int64 MertensComputer::compute(UInt128 n, bool profile, UInt64 segmentCap,
     Int8*  MuP  = mSieve.mobiusSieve().data();
 
     UInt64 L1 = 1;
-    UInt64 L2 = B;
+    UInt64 L2 = 0;  // No segments have been processed yet.
 
     // kappa_y * M(nu_y) correction term. picked up incrementally as nu
     // values land in processed sieve segments.
@@ -609,7 +609,7 @@ Int64 MertensComputer::compute(UInt128 n, bool profile, UInt64 segmentCap,
                                          partialArgsDivU[i], kappas[i], kappas2[i],
                                          L1, L2, _MP, RP, qCache, dCAP);
                     } else {
-                        const UInt64 k = hash[2*jj];
+                        const UInt64 k = doAll ? 0 : hash[2*jj];
                         apply_S1_updates(doAll, partialValues128[i], partialArgs128[i],
                                          partialArgsDivU[i], kappas[i], kappas2[i],
                                          L1, L2, _MP, RP, qCache, dCAP,
@@ -700,7 +700,7 @@ Int64 MertensComputer::compute(UInt128 n, bool profile, UInt64 segmentCap,
                                      partialArgsDivU[i], kappas[i], kappas2[i], L1, L2, MP, RP,
                                      qCache, dCAP);
                 } else {
-                    const UInt64 k = hash[2*jj];
+                    const UInt64 k = doAll ? 0 : hash[2*jj];
                     apply_S1_updates(doAll, partialValues128[i], partialArgs128[i],
                                      partialArgsDivU[i], kappas[i], kappas2[i],
                                      L1, L2, MP, RP, qCache, dCAP,

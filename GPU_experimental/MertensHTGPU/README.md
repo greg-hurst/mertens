@@ -1,8 +1,8 @@
 # MertensHTGPU (experimental)
 
-A GPU-offload experiment for MertensHT: the FacToSumMu evaluation inside SArr
-runs as Metal compute kernels. This is the code behind the Helfgott-Thompson
-GPU results in Appendix D of the paper.
+A GPU-offload experiment for MertensHT. The Helfgott-Thompson GPU results in
+Appendix E of the paper use the brute-force double sums in LargeFree.
+The FacToSumMu evaluation inside SArr can also run on the GPU.
 
 Experimental means experimental — it has not been scrutinized to the level of
 the CPU implementations. It exists for exploration, and maybe a real
@@ -23,9 +23,9 @@ brew install libomp boost
 make            # CPU baseline (no Metal) — the validated reference
 make GPU=1      # with the Metal engine
 
-./build/mertens_ht_gpu 1e16 --profile
+MHT_GPU_OVERLAP=1 ./build/mertens_ht_gpu 1e16 --profile
 ./build/mertens_ht_gpu --gpu-selftest    # GPU=1 builds: validate the Metal path
 ```
 
-The CLI is otherwise the same as the CPU `mertens_ht` (see
-[MertensHT/README.md](../../MertensHT/README.md)).
+Run `./build/mertens_ht_gpu` without arguments for usage.
+Unset `MHT_GPU_OVERLAP` to disable overlap.

@@ -47,6 +47,7 @@ CXXFLAGS += $(EXTRA_CXXFLAGS)
 LDFLAGS  :=
 
 ifeq ($(UNAME_S),Darwin)
+    export SDKROOT ?= $(shell xcrun --sdk macosx --show-sdk-path)
     CXXFLAGS += -I$(BREW)/include \
                 -I$(BREW)/opt/libomp/include \
                 -Xpreprocessor -fopenmp
@@ -77,9 +78,17 @@ $(BUILDDIR)/gpu_engine.o: $(SRCDIR)/gpu_engine.mm $(wildcard $(SRCDIR)/*.h)
 	@mkdir -p $(BUILDDIR)
 	$(CXX) -O3 -std=c++17 -fobjc-arc -I$(SRCDIR) -I$(SIEVE) -I$(MH) -DUSE_GPU=1 -c $< -o $@
 
-$(BUILDDIR)/mertens_ht_gpu: $(SRCS) $(OBJS_EXTRA) $(wildcard $(SRCDIR)/*.h) $(wildcard $(SIEVE)/*.h)
+# Both modes produce the same binary. Relink when switching GPU on or off.
+ifeq ($(wildcard $(BUILDDIR)/.gpu-$(GPU)),)
+    .PHONY: $(BUILDDIR)/mertens_ht_gpu
+endif
+
+$(BUILDDIR)/mertens_ht_gpu: Makefile $(SRCS) $(OBJS_EXTRA) $(wildcard $(SRCDIR)/*.h) $(wildcard $(SIEVE)/*.h) \
+                           $(wildcard $(MH)/*.h) ../../MertensHT/src/HTArithmetic.h
 	@mkdir -p $(BUILDDIR)
 	$(CXX) $(CXXFLAGS) $(SRCS) $(OBJS_EXTRA) -o $@ $(LDFLAGS)
+	@rm -f $(BUILDDIR)/.gpu-0 $(BUILDDIR)/.gpu-1
+	@touch $(BUILDDIR)/.gpu-$(GPU)
 
 clean:
 	rm -rf $(BUILDDIR)
