@@ -2,9 +2,9 @@
 
 This repository contains the code used for the computations reported in
 
-Greg Hurst, *Practical computations of the Mertens function: $M(10^{24})$ and $M(10^{25})$*, arXiv:2607.07566.
+Greg Hurst, *Practical Computations of the Mertens Function: $M(10^{24})$, $M(10^{25})$, and $M(10^{26})$*, arXiv:2607.07566.
 
-The `v1.0` release is the code snapshot associated with the paper. The items below are possible future improvements, not scheduled promises.
+The `v1.0` and `v2.0` tags preserve the code accompanying the first and second versions of the paper, respectively. The items below are possible future improvements, not scheduled promises.
 
 ## On my radar
 
@@ -37,7 +37,7 @@ These are the main things I am actively thinking about.
 
 These are lower-priority improvements that would make the project easier to use, test, or extend.
 
-- Add quick validation tests using known values of $M(x)$.
+- Extend the small known-value checks to more configurations.
 - Add benchmark scripts with standardized output.
 - Add basic CI build checks for Linux and macOS.
 - Add clearer examples for using the standalone Möbius/Mertens sieve as a library.
@@ -53,8 +53,13 @@ These are lower-priority improvements that would make the project easier to use,
 
 ## Completed
 
+### Common splits and odd-only sieving — 5 September 2026
+
+- The default build uses $Q=210$, unordered pairs in $S_2$, selective grouping by 11 and 13 in $S_1$ and an odd-only sieve in the last part of the computation.
+- `make check` and `make check-sieve` run the Hurst and odd-only sieve checks.
+
 ### Deeper inclusion-exclusion — 13 July 2026
 
-- Implemented exact outer-$Q=6$ transforms for $S_1$ and $S_2$ and made Q6/Q6 the production default.
+- Implemented exact outer-$Q=6$ transforms for $S_1$ and $S_2$ and used Q6/Q6 as the default at the time.
 - Retained the original all-$Q=2$ implementation through `make q2` as a reference path.
-- Tested the deeper Q6/Q30 variant; its additional summand complexity outweighed the reduction in summand count, so it was not retained.
+- Tested a mixed Q6/Q30 variant; its additional summand complexity outweighed the reduction in summand count, so it was not retained.
