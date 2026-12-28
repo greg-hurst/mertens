@@ -1,36 +1,24 @@
 # MertensHT
 
-An implementation of the Mertens function $M(n) = \sum_{k=1}^{n} \mu(k)$ using the Helfgott-Thompson $O(n^{3/5})$ combinatorial algorithm ([arXiv:2101.08773](https://arxiv.org/abs/2101.08773)). Tested through $10^{23}$; inputs beyond that are enabled by 256-bit fallbacks (projected timings for $10^{24}$ and $10^{25}$ appear in [Hurst 2026](https://arxiv.org/abs/2607.07566)).
+This program computes $M(n) = \sum_{k=1}^{n} \mu(k)$ using the [Helfgott-Thompson algorithm](https://arxiv.org/abs/2101.08773). It has been tested through $10^{23}$.
 
-This implementation includes [30 performance optimizations](OPTIMIZATIONS.md) over the [original author code](https://arxiv.org/src/2101.08773v4/anc) (the ancillary files of the arXiv submission), running **3.4x-4.5x faster** across $10^{16}$ to $10^{23}$ on the record machine.
-
-## Platform
-
-Developed and tuned on Apple Silicon; also builds and runs on x86-64 (the paper's comparisons used a 28-core Xeon W). The shared sieve auto-selects its SIMD backend at compile time, and on x86 defaults to its division-free quotient path.
-
-Linux builds with the same `make`. On Windows use WSL (see the top-level README) — this code in particular assumes a 64-bit `long`, which native Windows toolchains do not provide.
-
-## Dependencies
-
-- **C++17 compiler** (clang++ or g++)
-- **OpenMP** — macOS: `brew install libomp`; Linux / WSL: comes with g++ (`sudo apt install build-essential`)
-- **Boost** (header-only, for 256-bit fallbacks) — macOS: `brew install boost`; Linux / WSL: `sudo apt install libboost-dev`
-
-Two dependency changes relative to the original author code. GMP is no longer
-needed: the original used it for exact integer roots of 128-bit quantities,
-all of which are now native integer routines. Boost is new: the
-256-bit fallbacks that enable inputs beyond $10^{23}$ need exact arithmetic
-wider than `__int128` (see [OPTIMIZATIONS.md](OPTIMIZATIONS.md), item 30).
+The [optimizations](OPTIMIZATIONS.md) to the [authors' code](https://arxiv.org/src/2101.08773v4/anc) gave a speedup of **3.4–4.5 times** at the powers of ten from $10^{16}$ through $10^{22}$ on the M3 Ultra. Section 10 of [the paper](https://arxiv.org/abs/2607.07566) gives the timings.
 
 ## Building
 
-```
-make                  # build the binary
-make BUCKET_SIEVE=0   # build without the large-prime bucket scheduler
-make clean            # remove build artifacts
+Use a C++17 compiler with OpenMP, `__int128` and a 64-bit `long`. The code uses the Boost.Multiprecision headers for some intermediate products in `LargeFree` and `SumByLin`. Integer roots are computed directly, so GMP is no longer needed.
+
+- On macOS, install the command line tools and run `brew install libomp boost`.
+- On Debian, Ubuntu or WSL, run `sudo apt install build-essential libboost-dev`.
+
+From this directory run
+
+```sh
+make
+./build/mertens_ht 1e12
 ```
 
-The binary is placed in `build/`.
+Equivalently, run `make ht` from the repository root. See [build flags](COMPILE_FLAGS.md) for the optional CPU overlap and shared sieve settings.
 
 ## Usage
 
@@ -38,18 +26,20 @@ The binary is placed in `build/`.
 ./build/mertens_ht <n> [--profile] [--vdiv <v>] [--C <c>] [--D <d>] [--ntasks <n>] [--sarr-cap <bytes>]
 ```
 
-where `n` is the value: computes $M(n)$ for $n \geq 10^6$, in plain decimal or scientific notation (`1e22`).
+Supply one integer $n \geq 10^6$ in decimal or scientific notation. Run `./build/mertens_ht` without arguments to list the options.
 
-Options:
+| Option | Default | Purpose |
+|---|---:|---|
+| `--profile`, `-p` | off | Show the split and phase times. |
+| `--vdiv` | 2 | Divide the square of the integer fifth root of $n$ by this number and truncate to obtain $v$. |
+| `--C` | 42 | Set the crossover in `LargeFree`. |
+| `--D` | 16 | Set the tile parameter in the double sums. The minimum is 2. |
+| `--ntasks` | 32 | Multiply the OpenMP thread count by this number to obtain the requested number of tasks. |
+| `--sarr-cap` | 12000000000 | Limit the working arrays in `SArr`, in bytes. At least one factorization window is always allocated. |
 
-- `--profile` (or `-p`): print a timing breakdown by computation phase.
-- `--vdiv <v>`: divisor for $v = x^{2/5} / \text{vdiv}$ (default: 2.0).
-- `--C <c>`: crossover parameter controlling thresholds in LargeFree (default: 42).
-- `--D <d>`: tile size for DDSum (default: 16).
-- `--ntasks <n>`: task multiplier for parallelism granularity (default: 32).
-- `--sarr-cap <bytes>`: memory cap for the SArr working arrays (default: 12 GB). Raise it on big machines — the record runs used 400 GB — or lower it to fit small ones; the large-non-free phase trades parallel width for memory.
+The record-machine comparison used a 400 GB limit for `SArr`. A smaller limit can reduce parallelism. This limit excludes other allocations, including the working space for `LargeFree`.
 
-Examples:
+These examples show the final output lines from earlier runs. Timings depend on the machine.
 
 ```
 $ ./build/mertens_ht 1e12
@@ -62,29 +52,48 @@ $ ./build/mertens_ht 1e14 --ntasks 128
 M(100000000000000) = -875575 in 2.2 seconds
 ```
 
-To use as a library in your own code:
+The top-level profile reports elapsed times for the three parts of
+$M(n) = 2\,\mathrm{BruteM} - \mathrm{LargeFree} - \mathrm{LargeNonFree}$.
+The percentages within a phase refer to its timed components. With `CPU_OVERLAP=1` the last two phases are timed together.
+
+`BruteM` computes $M(u)$ for $u=\lfloor\sqrt n\rfloor$. With the default build it uses the direct sieve for $u < 237221604$ and the Hurst helper thereafter. For example, at $n=10^{16}$ the direct sieve suffices.
+
+## Input limits
+
+The split must satisfy $1 \leq v \leq u$. When changing the defaults, check that the task count, quotient predictor and tile bounds fit their integer types. The `SArr` limit must be at least 32 bytes and less than $2^{62}$ bytes.
+
+The quotient predictor tests the next multiple. Near $2^{64}$ it uses the wider arithmetic path if that multiple could overflow a 64-bit word.
+
+At $10^{26}$ the largest fourth power in `LargeFree` requires 134 bits with the default parameters. The code evaluates these products in 256 bits when necessary and divides by $6n$ before taking the integer cube root. See [optimization 29](OPTIMIZATIONS.md#29-guarded-256-bit-fallbacks--sumbylin-residue-reduction-high-decades).
+
+Full computations have been carried out through $10^{23}$. The timings at $10^{24}$ and $10^{25}$ in the paper are projections.
+
+## Library use
+
+The same input limits apply when calling [MertensHT](src/MertensHT.h) directly. The result must fit in `Int64`.
 
 ```cpp
 #include "MertensHT.h"
 
-Int64 result = MertensHT(x);                      // default parameters
-Int64 result = MertensHT(x, true);                 // with profiling
-Int64 result = MertensHT(x, false, 2.0, 42, 16, 32,
-                         12000000000LL);               // all params explicit
+Int64 result = MertensHT(x);
+result = MertensHT(x, true);  // with profiling
+result = MertensHT(x, false, 2.0, 42, 16, 32, 12000000000LL);
 ```
 
 ## File structure
 
 ```
-OPTIMIZATIONS.md        30 performance optimizations over the original code
-COMPILE_FLAGS.md        What each build flag does
+OPTIMIZATIONS.md        Changes to the authors' implementation
+COMPILE_FLAGS.md        Build options
 src/
-  MertensHT.h           Public API: Int64 MertensHT(Int128 x)
-  MertensHT.cpp         Algorithm orchestration (BruteM, LargeFree, LargeNonFree)
-  IntegerMath.h         Floor division, modular arithmetic, integer roots
-  Factorization.h       Factorization stencil, FacToSumMu
-  SumByLin.h            Diophantine approximation and double-sum hot paths
-  main.cpp              Driver program
-../sieve/               Shared segmented Mobius sieve (see sieve/README.md)
-build/                  Compiled binary (gitignored)
+  MertensHT.h           Public API
+  MertensHT.cpp         BruteM, LargeFree and LargeNonFree
+  IntegerMath.h         Floor division, modular arithmetic and integer roots
+  HTArithmetic.h        Tile sizes and arithmetic widths shared with MertensHTGPU
+  Factorization.h       Factorization stencil and FacToSumMu
+  SumByLin.h            Diophantine approximation and double sums
+  main.cpp              Command-line options and timing
+../MertensHurst/src/    Hurst helper
+../sieve/               Shared segmented Möbius and Mertens sieve
+build/                  Compiled binary
 ```

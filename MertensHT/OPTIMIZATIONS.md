@@ -5,7 +5,11 @@ $O(n^{3/5})$ Mertens function code ([arXiv:2101.08773](https://arxiv.org/abs/210
 The starting point was the authors' own implementation, published as the
 [ancillary files of the arXiv submission](https://arxiv.org/src/2101.08773v4/anc).
 
-Overall measured speedup vs. the original author code: **3.4x-4.5x** across $10^{16}$-$10^{23}$ on the M3 Ultra record machine (Table 6 of the paper).
+The timing comparison in Section 10 of [the paper](https://arxiv.org/abs/2607.07566)
+gave speedups of **3.4–4.5 times** at powers of ten from $10^{16}$ through
+$10^{22}$ on the M3 Ultra. The optimized code was also run at $10^{23}$.
+These notes follow the development of the code. Some early optimizations
+were superseded by later ones.
 
 Dependency changes vs. the original:
 
@@ -14,8 +18,8 @@ Dependency changes vs. the original:
   All of these are now native integer root routines (float estimate plus
   exact fixup), so no arbitrary-precision library is needed.
 - **Boost.Multiprecision added** (header-only, nothing linked). The
-  256-bit fallbacks of §29 need exact `int256_t` arithmetic for Diophantine
-  discriminants and products that overflow `__int128` past $\sim 10^{23}$.
+  256-bit fallbacks of §29 handle large discriminants, products and
+  quotients in `SumByLin` and the tile sizes in `LargeFree`.
 
 ---
 
@@ -46,7 +50,7 @@ stored in global arrays and copied with rotation each call.
 - Added prime 13 to the stencil (original only covered up to 11)
 - `initFactStencil()` called once at startup
 - Per-call overhead reduced from 3 mallocs + fills + frees to a rotated memcpy
-- Stencil stored in `g_stencilFun`, `g_stencilSqfprod`, `g_stencilTabla`
+- Stencil stored in `gStencilFun`, `gStencilSqfprod`, `gStencilTabla`
 
 ---
 
@@ -60,7 +64,7 @@ iterating primes within each sub-block for locality.
 
 **Details:**
 - Pre-collects all primes into arrays (`pv`, `pkv`, `nmv`, `tpv`, `nxt`)
-- Processes in 4096-element blocks, advancing each prime's next-hit pointer
+- Processes dense hits in tiles of 4096 entries by default, scheduling larger primes in local buckets
 - Higher powers (p^2, p^3, ...) still single-pass (stride too large to benefit)
 
 ---
@@ -75,7 +79,7 @@ the inner n-loop uses 64-bit division instead of 128-bit `__divti3`.
 **Details:**
 - Computes `xm = x/m` once per outer iteration
 - If `xm <= __LONG_MAX__`, casts to `long` and runs a pure 64-bit inner loop
-- Eliminated the switch-on-g[n] branching; uses direct multiplication `g[n-n0] * (lxm/n)`
+- The compact list in item 23 gives the product `nzG[i] * (lxm / nzN[i])`
 - Skips `f[m-m0] == 0` entries early
 
 ---
@@ -227,7 +231,7 @@ Replaced with `malloc` to avoid the unnecessary zeroing cost.
 - `SumByLin.h`: G, rho, sigma arrays in `sumByLin()`
 - `MertensHT.cpp`: mup, S arrays in `largeNonFree()`
 - `Factorization.h`: tabla in `fillMuBlock()` and `fillFactBlock()`
-- `MertensHT.cpp`: mu array in `bruteM()`
+- `bruteM()` now delegates to the shared sieve or the Hurst helper.
 
 ---
 
@@ -249,7 +253,7 @@ functions that avoid GMP heap allocation overhead.
 **Where:** `IntegerMath.h`: `isqrtLong()`, `icbrtLong()`, `iqrtLong()`, `i5rtLong()`, `isqrt128()`, `sqrt64()`
 
 **Details:**
-- `isqrtLong(long n)`: native `sqrtl` + Newton correction
+- `isqrtLong(long n)`: native `sqrtl` + integer correction
 - `icbrtLong(Int128 n)`: native `cbrtl` + correction
 - `iqrtLong(Int128 n)`: native double-sqrt + correction
 - `i5rtLong(Int128 n)`: native fifth root, added last — it replaced the final
@@ -294,27 +298,20 @@ Added early return for q==1 case (identity — no mod arithmetic needed).
 **What:** Made algorithm parameters configurable via named command-line flags instead of
 positional arguments.
 
-**Where:** `main.cpp` argument parsing + `MertensHT()` signature in `MertensHT.h`
+**Where:** `main.cpp` and the `MertensHT()` signature in `MertensHT.h`.
 
-**Details:**
-- `--vdiv`: v divisor (default 3.0) — controls v = x^{2/5} / vdiv
-- `--C`: crossover parameter (default 18, was 10) — controls thresholds in LargeFree
-- `--D`: tile size (default 8) — tile size in DDSum
-- `--ntasks`: task multiplier (default 32, was hardcoded 3) — parallelism granularity
-- `--profile` / `-p`: enables timing breakdown output
-- Removed the `ntasks *= 3` hardcoding; replaced with configurable multiplier
-
-**Impact:** C=18 (vs original 10) was found to be optimal at the time. ntasks_mul=128 best at 10^16.
-
-**Update:** the final record-machine sweeps for the paper settled on `--vdiv 2 --C 42 --D 16` (Section 10 of the paper), which are now the shipped defaults.
+Early tests favored `--C 18` over the original 10 and `--ntasks 128` at
+$10^{16}$. The final record-machine sweeps gave the current defaults
+`--vdiv 2 --C 42 --D 16`. The task multiplier defaults to 32, up from 3.
+The [driver options](README.md#usage) also include the memory limit for
+`SArr` and the profiling switch.
 
 ---
 
-## 20. mpzify Static Local
+## 20. mpzify Static Local (historical)
 
-**What:** The `twp32` constant in `mpzify()` was recomputed on every call. Made `static`.
-
-**Where:** `IntegerMath.h`: `mpzify()`
+The original `mpzify()` recomputed the constant `twp32` on every call.
+It was first made static. Item 16 removed this function along with GMP.
 
 ---
 
@@ -335,7 +332,7 @@ positional arguments.
 - `MertensHT()`: BruteM / LargeFree / LargeNonFree breakdown
 - `largeFree()`: DoubleSum vs Brute breakdown
 - `largeNonFree()`: fillMuBlock vs SArr breakdown + SArr sub-breakdown
-- `sArr()`: fillFactBlock / FacToSumMu / offset / fixup phases
+- `sArr()`: fillFactBlock / FacToSumMu / offset (item 24 removed the fixup pass)
 
 ---
 
@@ -380,7 +377,8 @@ as the global end-of-block value for the next rebuild's S0), `largeNonFree()`
   (~2^omega * Delta), far below 2^63; the global offsets stay Int128
 - Halves S memory: at 10^22 the SArr arrays drop from ~228 GB to ~182 GB,
   and the bigDelta memory cap admits 25% more parallel width (cap divisor
-  updated 40 -> 32 bytes/entry; stale "~8 GB" comment corrected to ~400 GB)
+  updated from 40 to 32 bytes/entry). The record-machine runs used a
+  400 GB limit. The driver defaults to 12 GB.
 - Also halves the store traffic in the FacToSumMu hot loop (16B -> 8B per r)
 
 ---
@@ -390,8 +388,7 @@ as the global end-of-block value for the next rebuild's S0), `largeNonFree()`
 **What:** `LargeFree` and `LargeNonFree` are independent phases (combined only at
 the end as `2*BruteM - LNF - LF`). Optionally run them on two threads so each
 fills the other's idle cores during load-imbalance and mildly-serial stretches.
-Unlike items 1-24, this is **off by default** and is a *compile-time* switch, so
-the default build is byte-identical to before and carries no extra branch.
+This is a compile-time switch, **off by default**.
 
 **Where:** `MertensHT.cpp`: `MertensHT()` (`#if MHT_CPU_OVERLAP` block — a
 `std::thread` runs `largeFree` concurrently with `largeNonFree`); `Makefile` flag
@@ -497,13 +494,21 @@ $10^{24}$-$10^{25}$ fall back to guarded 256-bit arithmetic (`int256_t`).
 `quadIneqZ()`, `quadIntervalCovers()`, `specialL2L1()`, `special00()`.
 
 **Details:**
-- The wide path is compiled in only where preconditions can fail; the ordinary
-  64- and 128-bit paths remain in place whenever their bounds are satisfied,
-  so low decades pay only a cheap fits-in-128 guard.
+- The standard path is selected through $10^{23}$. At larger inputs the
+  wide path still uses 64- and 128-bit arithmetic whenever the bounds permit.
 - `quadIntervalCovers()` evaluates the quadratic at the two endpoints of the
   summation window (convexity makes this sufficient); when the solution
   interval covers the window, the root computation is skipped entirely
   (see item 27).
-- Together these make inputs beyond $10^{23}$ attainable without further
-  modification. Projected timings at $10^{24}$/$10^{25}$ appear in the paper
-  (Section 10); no full runs have been executed at that scale.
+- Even when the tile is small, an endpoint of a correction interval can
+  exceed the range of a signed `long`. `sumInter` first intersects the
+  interval with $[-b,b-1]$ in 128 bits, then converts the endpoints.
+- The timings for $10^{24}$ and $10^{25}$ in Section 10 are projections.
+
+The tile half-widths in `LargeFree` are the integer cube roots of
+$\lfloor A^4/(6x)\rfloor$ and $\lfloor AB^3/(6x)\rfloor$. With the default
+parameters, $A^4$ first exceeds the signed 128-bit range at $x=87777^5$.
+Since $B\le A\le v\le\lfloor\sqrt{x}\rfloor$, both quotients are at most
+$x/6$. When $A$ fits in 32 bits, both numerators fit in unsigned 128 bits.
+Otherwise `HTArithmetic.h` uses 256 bits through the division. This work
+is done once when the tiles are set up.

@@ -322,21 +322,20 @@ static inline long flCong64(long n, long rModQ, long q) {
 
 __attribute__((always_inline))
 static inline long sumInter(long* G, Int128 r, Interval128 J, long b, long q) {
+    // A small nonzero approximation error can put an endpoint far
+    // outside the range of long. Intersect with the tile before casting.
+    if (J.left < -b) J.left = -b;
+    if (J.right >= b) J.right = b - 1;
     if (J.left > J.right) return 0;
 
-    if (q == 1) {
-        long r0 = (long)(J.left - 1);
-        long r1 = (long)(J.right < (Int128)(b - 1) ? J.right : (Int128)(b - 1));
-        if (r0 > r1 || r1 < -b) return 0;
-        return (r0 >= -b) ? G[r1] - G[r0] : G[r1];
+    long r0 = (long)J.left - 1;
+    long r1 = (long)J.right;
+    if (q != 1) {
+        long rModQ = modl(r, q);
+        r0 = flCong64(r0, rModQ, q);
+        r1 = flCong64(r1, rModQ, q);
+        if (r1 < -b) return 0;
     }
-
-    long rModQ = modl(r, q);
-    long r0 = flCong64(J.left - 1, rModQ, q);
-    long r1 = flCong64((long)(J.right < (Int128)(b - 1) ? J.right : (Int128)(b - 1)), rModQ, q);
-
-    if (r0 > r1) return 0;
-    if (r1 < -b) return 0;
     return (r0 >= -b) ? G[r1] - G[r0] : G[r1];
 }
 
