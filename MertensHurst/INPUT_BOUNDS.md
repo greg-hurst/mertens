@@ -1,389 +1,477 @@
 # Bounds on $n$ for `MertensHurst(n)`
 
-This document catalogs the constraints that limit the supported input `UInt128 n`. It aims to be exhaustive, but there may be additional constraints not yet identified. Each entry notes which source file(s) the constraint originates from, what kind of limit it is, and what would need to change to relax it.
+The implementation accepts $10^8\le n\le10^{26}$, subject to the checks below. With the P2 defaults the first admissible input is $212\,897\,281$. The largest completed computation is $M(10^{26})$. The $Q=210$ and parity-reduced algorithms have been compared at powers of ten through $10^{25}$.
 
-The sections are ordered by the approximate magnitude at which a constraint first becomes relevant. Unless a section says otherwise, quoted conversions from a bound on $u$ to a bound on $n$ use the P1 default
+Unless indicated otherwise, the bounds are for `make` in this directory (`make hurst` from the repository root). This build uses the $Q=210$ reduction, unordered $S_2$, additional $S_1$ reductions by 11 and 13, and the packed odd sieve in Loop 2 (P2). The `p1` target uses ordinary prefix sums throughout. See [build options](COMPILE_FLAGS.md) for the other configurations. Source paths are relative to `MertensHurst/`.
+
+Write $n$ for the argument of $M$, $u$ for the sieve endpoint and $N=\lfloor n/u\rfloor$ for the extent of the outer sum. The P2 defaults are
 
 $$
-u(n)=\left\lceil f(n)\left(\sqrt[3]{\frac{n}{\log\log n}}\right)^2\right\rceil,
-\qquad
-f(n)=\operatorname{clamp}\bigl(0.55-0.025(\log_{10}n-16),0.30,0.55\bigr),
+f(n)=\operatorname{clamp}\bigl(0.70-0.025(\log_{10}n-18),0.30,0.70\bigr),
+\qquad c=0.95,
 $$
 
-and `nuRatio == 0.9`. P2 instead uses
-$f(n)=\operatorname{clamp}(0.70-0.025(\log_{10}n-18),0.30,0.70)$
-with `nuRatio == 0.95`. The resulting $n$ thresholds are approximate and their last digits may depend on the platform's floating-point library.
+$$
+u_* = f(n)\left(\frac{n}{\log\log n}\right)^{2/3},
+\qquad \nu_y=\left\lfloor c\left\lfloor\sqrt y\right\rfloor\right\rfloor .
+$$
 
-The imposed absolute bounds are $10^8 \le n \le 10^{26}$. Correctness has been verified by completed computations through $10^{25}$; $10^{26}$ is accepted after the runtime and structural checks below but remains unverified until that computation is completed independently.
+Here $\log$ is natural. The code takes the ceiling after evaluating the target in binary64. The actual integer $u$ determines every subsequent bound. P1 uses $f(n)=\operatorname{clamp}(0.55-0.025(\log_{10}n-16),0.30,0.55)$ and $c=0.90$. Explicit `--u`, `--u-factor` or `--nu-ratio` settings require the corresponding bounds to be reevaluated.
 
 ## Roadmap by magnitude
 
+The table gives the scale at which each constraint is encountered **in isolation**. Beyond $10^{26}$ the entries are projections. To reproduce a conversion from an endpoint $U$, solve $u_*(n)=U$ with the P2 formula above. For the outer index solve $n/u_*(n)=2^{32}-1$. The integer tests in the code take precedence over these rounded crossings.
+
 | Approximate $n$ | Event | Kind |
 |---:|---|---|
-| $2.129\times10^8$ | P2 default split first clears one stencil period | Parameter-dependent lower bound |
-| $2.372\times10^8$ | P1 default split first clears one stencil period | Parameter-dependent lower bound |
-| $2^{64}\approx1.845\times10^{19}$ | Legacy all-Q2 S1 bound narrowing ceases to be generally safe | Profile-specific hard bound |
-| $10^{25}$ | Largest completed and independently checked computation | Validation frontier |
-| $10^{26}$ | Current imposed cap; accepted but not yet independently verified | Software frontier |
-| $1.275\times10^{26}$ | `UInt32` outer-state extent is exhausted | Hard correctness bound |
-| $2.91\times10^{26}$ | Two-$p$ mod-4 skip starts disabling with `LP_SIZE=512` | Performance transition only |
-| $2.35\times10^{27}$ | `LP_SIZE=512` bucket reach is exhausted | Build-specific hard bound |
-| $1.90\times10^{28}$ | `LP_SIZE=1024` bucket reach is exhausted | Build-specific hard bound |
-| $3.15\times10^{28}$ | Prime-indexed division-free sieve quotient domain is exhausted | Build-specific hard bound |
-| $3.96\times10^{28}$ | Contiguous quotient-cache count and the ordered Q2/Q6 predictor path first reach width limits | Build/profile-specific hard bounds |
-| Around $1.7\times10^{29}$ | Coarse `Int32` prefix helpers become an empirical concern | Unproved representation bound |
-| $7.21\times10^{29}$ | Q6 S1 predictor reaches its signed-quotient limit | Profile-specific hard bound |
-| $1.19\times10^{30}$ | Step-30 Q30 predictor reaches its signed-quotient limit | Profile-specific hard bound |
-| $2.05\times10^{30}$ | `UInt32` primes, `UInt64` sieve coordinates, and byte encoding are exhausted | Coordinated hard bound |
-| $8.11\times10^{31}$ | Integer square roots no longer convert exactly to `double` | Floating-point transition |
-| $2^{128}-1\approx3.40\times10^{38}$ | `UInt128` input domain is exhausted | Fundamental type bound |
+| $212\,897\,281$ | First P2 split above one stencil period | Lower limit with default split |
+| $2^{64}\approx1.845\times10^{19}$ | A raw $S_1$ interval endpoint may require 128 bits | Clipped before narrowing |
+| $10^{25}$ | Largest power checked with both formulations | Validation |
+| $10^{26}$ | Largest completed input and current cap | Software limit |
+| $1.363\times10^{26}$ | Some double jumps can cease to fit in 512 buckets | Performance only |
+| $5.229\times10^{26}$ | Outer extent reaches the reserved `UInt32` limit | Index width |
+| $1.182\times10^{27}$ | 512-bucket reach exhausted | Build dependent |
+| $1.186\times10^{27}$ | Double jumps with 1024 buckets start losing coverage | Performance only |
+| $2.17\times10^{27}$ | Conservative odd-prefix interval estimate reaches `Int32` scale | Heuristic |
+| $1.033\times10^{28}$ | 1024-bucket reach exhausted | Build dependent |
+| $1.747\times10^{28}$ | Prime-indexed sieve quotient cache reaches its input limit | `DIVISION_FREE=1` |
+| $1.89\times10^{28}$ | Odd coarse sample estimate reaches `Int32` scale | Heuristic |
+| $3.961\times10^{28}$ | Contiguous quotient cache count exceeds `UInt32` | `DIVISION_FREE=1` |
+| $1.344\times10^{30}$ | Sieve prime, coordinate and encoding widths need review | Representation |
+| $8.113\times10^{31}$ | Consecutive integer roots cease to be distinguishable in binary64 | Floating point |
+| $2^{128}-1\approx3.403\times10^{38}$ | Last `UInt128` input | Type limit |
 
-The table is a guide, not a substitute for the detailed conditions below. In particular, several entries depend on compile-time options, and unchecked accumulator widths do not have a known safe decade.
+The first projected hard constraint with the standard P2 settings is the outer index. This observation alone gives no guarantee for a larger run. In particular, the prefix estimates in Section 8 are empirical. Section 12 gives separate bounds for the accumulations at the current cap.
 
----
+## 0. Lower bound and split guards
 
-## 0. Lower bound and split guard
+**Source** — `src/MertensHurst.cpp`, `src/MertensHurst.h`, `../sieve/SegmentedMobiusSieve.h`.
 
-**Source:** `src/MertensHurst.cpp`, `../sieve/SegmentedMobiusSieve.h`
+The first ordinary segment must have length at least one stencil period, $13\,860$, and end strictly before $\nu_n$. The code shortens the segment if necessary and rejects $\nu_n\le13\,860$. The first admissible integer roots are $14\,591$ for P2 and $15\,402$ for P1, giving $n\ge212\,897\,281$ and $n\ge237\,221\,604$, respectively. A larger explicit split ratio can clear this particular test at smaller inputs. The absolute lower limit remains $10^8$.
 
-The minimum viable sieve segment size is `B == BF == STENCIL_PERIOD == 13860`, and the main sieve loop requires `B < nu_max`. The implementation reduces its initial segment to the largest stencil multiple below `nu_max` and rejects the configuration if `nu_max <= BF`; it no longer continues with an empty main loop.
+For a retained base $a$, put $y=\lfloor n/a\rfloor$ and $\kappa_y=\lfloor y/(\nu_y+1)\rfloor$. The completed $Q=210$ formula requires
 
-P1 evaluates `floor(0.9*floor(sqrt(n)))` by default, so this requires approximately $n \ge 2.372 \times 10^8$. The corresponding P2 default threshold is approximately $2.129\times10^8$ at `nuRatio == 0.95`. Inputs between the absolute $10^8$ floor and the active mode's threshold require a larger explicit `nuRatio`.
+$$
+1\le\nu_y<u,\qquad \nu_y<\lfloor y/210\rfloor .
+$$
 
-More generally, if the split is changed to `nu_max = c*sqrt(n)`, then this structural threshold becomes roughly $(13860/c)^2$. Decreasing the split constant therefore raises the parameter-dependent lower input bound.
+The code checks the common splits for the successive reductions by $6$, $30$ and $210$. If the test for 210 or 30 fails, the whole run uses the last applicable smaller reduction. If the test for 6 fails, the code uses the truncated $Q=6$ groups. The packed odd sieve requires the active $Q=210$ path. A P2 binary which falls back retains its P2 parameter choices but uses ordinary Mertens values in Loop 2.
 
-Additional reasons the algorithm is not designed for small $n$:
+With the P2 defaults, $y\ge u$, and throughout the supported range above the split threshold, $u_*\ge 0.5(n/4.1)^{2/3}>69\,000$ and $u_*>4.7\sqrt n$. Thus $\nu_y<u$ and $\sqrt y+1<y/210$ with ample margin. The bounds below assume the native $Q=210$ path.
 
-- **Segment-size and chunk-size formulas are tuned for large inputs.** `getSegmentSize`, the S2 chunking parameter `CHUNK_LEN`, and the Loop 2 segment size all use heuristics such as $\sqrt n$, $n^{1/3}$, and $\sqrt{2u}$. The initial size is clamped against the actual split before allocation.
+For overrides, check $0<u<n$ and the index and sieve limits even if the split is legal. The chunk partition also requires `mx0 < N/2` with integer division, where `mx0` is the first small-row index selected by the $S_2$ chunking loop. An excessively large $u$ can fail this test. Section 10 covers conversions that precede or fall outside the runtime checks.
 
-- **The S2 mode splitting assumes non-trivial sub-ranges.** The multi-mode S2 dispatch divides the summation range $[1,\nu]$ at boundaries such as $\nu/6$, $\nu/3$, and $\nu/2$. For small $n$, the per-argument `nus[i] == get_nu(n/i)` shrinks rapidly with `i`, and some mode sub-ranges may become empty. Empty ranges are handled gracefully, but the algorithm has not been validated in this regime.
+## 1. Parity-reduced $S_1$ intervals at $2^{64}$
 
-- **Asymptotic tuning constants.** The default $u$ factor, the `M16BITMAX` transition point, and the Loop 2 segment-size formula all embed constants calibrated for $n\ge10^8$. These constants are not inherently wrong for smaller $n$, but their segment layouts and sieve coverage have not been verified below $10^8$.
+**Source** — `src/S1.h`, `src/S1Bounds.h`.
 
----
+In the parity-reduced build (`make q2`), a segment $[L_1,L_2]$ supplies the terms with
 
-## 1. Legacy all-Q2 S1 bound at $2^{64}$
+$$
+\left\lfloor \frac{y}{L_2+1}\right\rfloor < j \le \left\lfloor \frac{y}{L_1}\right\rfloor .
+$$
 
-**Source:** `src/S1.h`
+With $L_1=1$ the right endpoint can be as large as $y$. Narrowing it to `UInt64` at $y=2^{64}$ would give zero. The CPU and experimental GPU programs use `s1Interval` to clip the interval before narrowing. For an unpaired row the last possible denominator is $\kappa_y$. For a pair it is the larger of $\kappa_y$ and $2\kappa_{\lfloor y/2\rfloor}$, including the even tail. If the left endpoint already reaches this limit, the interval is empty. Otherwise the first denominator fits after adding one. Section 10 treats the stored cutoffs themselves.
 
-The reference `make q2` profile's S1 wrapper computes the segment-dependent bounds
+## 2. Computed and checked inputs
 
-```cpp
-const UInt64 loBase = UInt64(partialArg / (L2 + 1)) + 1;
-const UInt64 hiBase = UInt64(partialArg / L1);
-```
+The available profiles cover powers of ten from $10^{16}$ through $10^{26}$. The algorithm of Section 6 of the paper and the parity-reduced formulation of Appendix C agreed through $10^{25}$ in this range. The completed P2 run gave
 
-before clamping them to the `UInt64` S1 range. For the leading `UInt128` argument and `L1 == 1`, `hiBase` can therefore narrow before the clamp once $n\ge2^{64}$. At $n=2^{64}$ it wraps to zero. The all-Q2 build cannot claim general correctness beyond this point even though many individual inputs may narrow to a value that happens to exceed the later clamp.
+$$
+M(10^{26})=-925\,371\,845\,319 .
+$$
 
-The Q210 record profile does not use this wrapper. To extend the Q2 reference build, compute and clamp `loBase` and `hiBase` in `UInt128`, verify that the clamped values fit, and only then convert to `UInt64`.
+The profile confirms that the $Q=210$ reduction, the 11 and 13 groupings, and the packed odd sieve were active. The following values are taken from the profile or computed from its parameters. Here $E$ denotes the end of Loop 0/1. The original run log called this endpoint `T`. The current profile uses $E$ for the endpoint and $T=E+1$ for the next integer, as in the paper.
 
----
+| Quantity | Value at $10^{26}$ |
+|---|---:|
+| Sieve endpoint $u$ | 42,105,335,114,624,832 |
+| Outer extent $N$ | 2,374,995,941 |
+| Square-free indices through $N$ | 1,443,824,402 |
+| Retained bases coprime to 210 | 526,394,362 |
+| Last ordinary first-phase endpoint $E$ | 9,500,000,007,960 |
+| First Loop 2 argument $T=E+1$ | 9,500,000,007,961 |
+| Last argument of the ordinary bridge $2T-1$ | 19,000,000,015,921 |
 
-## 2. Tested through $10^{25}$
+The retained row count was checked at all eleven powers of ten by summing $\mu(d)C_{210}(\lfloor N/d^2\rfloor)$ over $d\le\sqrt N$ coprime to 210, where $C_{210}(z)$ counts positive integers through $z$ coprime to 210. At $10^{26}$ the logged $u$ is two less than the high-precision ceiling $42\,105\,335\,114\,624\,834$ of the real target. All counts use the logged value.
 
-This is the largest input for which correctness has been verified by a completed computation. Higher values may trigger unknown edge cases. The software accepts $10^{26}$, but the claimed validation frontier should not move until that result is completed and checked independently.
+A run at a nearby input using the same algorithm can check the result by adding a separately evaluated terminal sum. It does not provide a second formulation at $10^{26}$. The production profile gives no maxima for intermediate sums.
 
----
+The default `make validate` build (`build/mertens_validate`) compares the compressed odd lookups with a direct representation and the resulting row accumulators with an ordinary Loop 2 pass. Both odd representations use `Int32`. A check of the prefix widths themselves requires wider arithmetic as described in Section 8.
 
 ## 3. `UInt32` outer and compact indices
 
-**Source:** `src/MertensHurst.cpp`, `src/S1Q6.h`, `src/S1Q30030Ladder.h`, `src/S2Q210.h`, `src/OuterRecovery.h`
+**Source** — `src/MertensHurst.cpp`, `src/S1Q6.h`, `src/S1Q30030Ladder.h`, `src/S2Q210.h`, `src/OuterRecovery.h`.
 
-The initial outer extent $\lfloor n/u\rfloor$ is represented by `UInt32`, and the runtime requires
-
-$$
-\left\lfloor\frac{n}{u}\right\rfloor < 2^{32}-1
-$$
-
-before narrowing. Under the P1 default formula, the first failure occurs at approximately **$n=1.27492819\times10^{26}$**, making this the first structural ceiling beyond the imposed $10^{26}$ cap.
-
-At $n=10^{26}$, the current floating-point formula gives $u\approx2.52632\times10^{16}$, $\lfloor n/u\rfloor=3\,958\,326\,568$, and exactly $2\,406\,374\,010$ square-free outer entries. The minimum outer-safe $u$ is about $2.32831\times10^{16}$, so the default has only about 8.5% headroom. The square-free count already exceeds `Int32`, which is why these counters are unsigned.
-
-Extending this bound is a coordinated representation change, not a one-variable promotion. The `UInt32` assumption appears in:
-
-- outer counts, loop and chunk indices, `mx`, `cnt128`, and `Chunk::i`;
-- `hash`, `hash2`, `q6Bases`, compact work maps, and factor-11/factor-13 child maps;
-- `S1Q6WorkItem::compactIndex` and its worklist construction;
-- unordered-S2 row indices, cutoffs, and endpoints; and
-- both final-only and full-recovery interfaces.
-
-These structures should be widened and their memory layout retuned together. Later compact counts and work-map encodings do not all overflow at precisely the same $n$, but widening only `outerCount` would merely expose the next narrowing.
-
-Lowering $u$ helps sieve memory and scheduler capacity but makes this limit worse. Any `UInt32` outer build must satisfy
+The initial extent is formed in `UInt128`. The runtime requires
 
 $$
-\frac{n}{2^{32}-1}<u\le u_{\max}.
+N=\lfloor n/u\rfloor<2^{32}-1,\qquad
+u\ge\left\lfloor\frac{n}{2^{32}-1}\right\rfloor+1 .
 $$
 
-Ignoring all other constraints, combining the largest legal $u$ for several sieve configurations with the outer-index requirement gives these absolute joint ceilings:
+The strict inequality leaves room for `outerCount + 1`. At $10^{26}$ the minimum admissible $u$ from this test is $23\,283\,064\,370\,807\,974$. The P2 endpoint is about 81% above this minimum. The extent already exceeds `INT32_MAX`, although the number of retained rows is much smaller. The P2 crossing is near $5.22949\times10^{26}$, compared with $1.27493\times10^{26}$ for P1.
 
-| Sieve configuration | Approximate joint ceiling on $n$ |
+A change of width must include the outer loops, `mx`, `cnt128`, `Chunk::i`, the two index maps, `q6Bases`, compact work indices, the 11 and 13 child maps, unordered-$S_2$ cutoffs and both recovery interfaces. Widening only the first counter exposes the next narrowing.
+
+Reducing $u$ relieves pressure on the sieve and increases $N$. Combining this one index requirement with a fixed maximum $u=U$ gives $n<(2^{32}-1)U$, independently of the tuning formula.
+
+| Sieve configuration | Joint ceiling from these two constraints alone |
 |---|---:|
-| `LP_SIZE=512` | $8.82\times10^{26}$ |
-| `LP_SIZE=1024` | $3.54\times10^{27}$ |
-| Buckets off, division-free on | $4.95\times10^{27}$ |
-| Buckets and division-free off, `UInt32` primes | $7.92\times10^{28}$ |
+| 512 buckets | $8.82\times10^{26}$ |
+| 1024 buckets | $3.54\times10^{27}$ |
+| Buckets off, division-free sieve on | $4.95\times10^{27}$ |
+| Buckets and division-free sieve off, `UInt32` primes | $7.92\times10^{28}$ |
 
-The P1 default formula reaches the outer bound much earlier than these best-case combinations.
+## 4. Optional double jumps
 
----
+**Source** — `../sieve/SegmentedMobiusSieve.cpp`, `../sieve/SegmentedOddMobiusSieve.cpp`.
 
-## 4. Optional two-$p$ mod-4 skip
+Let $L$ be the sub-segment length in stored positions, $B$ the number of buckets and $R=(B-1)L$. Successive hits of a large prime $p$ in either sieve are $p$ stored positions apart. A jump over an already zero entry requires $2p\le R$.
 
-**Source:** `../sieve/SegmentedMobiusSieve.cpp`
+The ordinary sieve skips multiples of four. The packed odd sieve can skip multiples of nine. In the latter, the narrow entry reserves three bits for the phase. For an entire worker interval the first scheduled prime must exceed both $L$ and 3, and the last must be at most $\min(2^{29}-1,\lfloor R/2\rfloor)$. Otherwise ordinary single jumps retain the full reach. The wide odd entries do not use this tag.
 
-Multiples of four are already zero in the stencil, so the large-prime scheduler may skip such a hit by advancing an additional $p$. This two-$p$ forwarding is used only when the second jump fits inside the bucket ring. For larger primes the implementation automatically falls back to ordinary one-$p$ forwarding; therefore this is a **performance transition, not a correctness bound**.
-
-| `LP_SIZE` | Largest prime with the two-$p$ skip | Approximate default-formula $n$ where the transition begins |
+| `LP_SIZE` | Double-jump cutoff $\lfloor R/2\rfloor$ | P2 scale where $\sqrt u$ reaches the cutoff |
 |---:|---:|---:|
-| 512 | 226,638,720 | $2.91\times10^{26}$ |
-| 1024 | 453,720,960 | $2.36\times10^{27}$ |
+| 512 | 226,638,720 | $1.363\times10^{26}$ |
+| 1024 | 453,720,960 | $1.186\times10^{27}$ |
 
-At $n=10^{26}$, $\sqrt u\approx158.9$ million, so all scheduled primes remain below the 512-bucket half-reach. No mod-4-path change is needed for this input. Above the threshold, an increasing top band of primes merely loses the optimization.
-
----
+At $10^{26}$, $\lfloor\sqrt u\rfloor=205\,195\,845$. In P2 the ordinary sieve ends at $2T-1$ if the odd phase runs. It is the odd sieve that encounters the largest primes. Losing the double jump affects performance only.
 
 ## 5. Bucket-scheduler reach
 
-**Source:** `../sieve/SegmentedMobiusSieve.h`, `../sieve/SegmentedMobiusSieve.cpp`, `src/MertensHurst.cpp`
+**Source** — `../sieve/SegmentedMobiusSieve.h`, `../sieve/SegmentedOddMobiusSieve.h`, `src/MertensHurst.cpp`.
 
-The large-prime scheduler uses a circular buffer of `LP_SIZE` buckets. Its exact largest schedulable prime is
+The ordinary and odd sub-segments both hold $L=887\,040$ entries by default, since $64\cdot13\,860=256\cdot3\,465$. A packed sub-segment spans twice as many original integers. The prime reach in either layout is $R=(B-1)L$.
 
-$$
-(\texttt{LP\_SIZE}-1)M_2,
-\qquad M_2=887\,040,
-$$
-
-so it requires $\sqrt u$ not to exceed that reach.
-
-| `LP_SIZE` | Prime reach | Maximum $u$ | Approximate default-formula $n$ |
+| `LP_SIZE` | Reach $R$ | Maximum $u=R^2$ | P2 crossing |
 |---:|---:|---:|---:|
-| 512 | 453,277,440 | 205,460,437,612,953,600 | $2.35\times10^{27}$ |
-| 1024 | 907,441,920 | 823,450,838,173,286,400 | $1.90\times10^{28}$ |
+| 512 | 453,277,440 | 205,460,437,612,953,600 | $1.182\times10^{27}$ |
+| 1024 | 907,441,920 | 823,450,838,173,286,400 | $1.033\times10^{28}$ |
 
-The 512-bucket configuration is used for record runs and is described in Section 7 of the paper. Build with `make EXTRA_CXXFLAGS=-DSIEVE_LP_SIZE=1024` for the second row. The runtime derives its cap from `SegmentedMobiusSieveCore::schedulerReach()` for every source of $u$: the default formula, `--u`, or `--u-factor`.
+The runtime applies the ordinary reach to $u$ even with overrides. The odd scheduler also checks its largest scheduled prime. Recheck both if the two sub-segment lengths are tuned separately. The active ring in the narrow odd sieve may use fewer buckets when the maximum jump permits it.
 
-Exactly 1024 buckets fit the wide entry's 10-bit stride field. The current unconditional `static_assert` applies to the common scheduler layout, so going beyond 1024 requires widening or repacking that field, or separating the narrow prime-only representation from the wide layout. For sufficiently large future values, the runtime calculation of `reach * reach` must also be performed and clamped in `UInt128` rather than `UInt64`.
+The 10-bit stride field of the wide entry permits at most 1024 buckets. Both layouts enforce this limit at compile time. Increasing $L$ is constrained by the 21-bit offset, sieve thresholds and cache locality. If either limit is raised, widen the product $R^2$ before comparing it with the other caps. `BUCKET_SIEVE=0` removes the scheduler restriction only.
 
-Increasing $M_2$ is another possible way to increase reach, but it is constrained by the 21-bit offset field, the required ordering of the sieve thresholds, and cache/performance effects; it is not a drop-in capacity change.
+## 6. Prime-indexed quotient cache
 
-Building with `make BUCKET_SIEVE=0` sends all large primes through direct iteration and removes **this scheduler constraint only**. Every whole-algorithm limit in the remaining sections still applies.
+**Source** — `../sieve/QuotientCache.h`, both Möbius sieves and `src/MertensHurst.cpp`.
 
----
-
-## 6. Prime-indexed quotient domain (`DIVISION_FREE=1` only)
-
-**Source:** `../sieve/QuotientCache.h`, `../sieve/SegmentedMobiusSieve.cpp`, `src/MertensHurst.cpp`
-
-This section concerns `SieveQuotientCache`, the prime-indexed cache used by the Möbius sieve. It is distinct from the contiguous S1/S2 `QuotientCache` in the next section.
-
-When built with `DIVISION_FREE=1`—the default on x86 and an available override on ARM—the sieve computes $\lceil x/p\rceil$ via the Granlund--Montgomery multiply-shift with `SHIFT == 60`. This is exact only for arguments below $2^{60}$. Since `ceilDiv` forms $\text{val}=x+p-1$ with $x\le u$ and $p<2^{32}$, the sieve range must satisfy
+With `DIVISION_FREE=1`, `SieveQuotientCache` forms $x+p-1$ to compute $\lceil x/p\rceil$. The multiply-shift formula requires this numerator to be below $2^{60}$. Both sieves enforce the conservative endpoint condition
 
 $$
-u<2^{60}-2^{32}=1\,152\,921\,500\,311\,879\,680.
+u<2^{60}-2^{32}=1\,152\,921\,500\,311\,879\,680 .
 $$
 
-The largest inclusive $u$ is therefore $(2^{60}-2^{32})-1$. Inverting the P1 default formula gives approximately **$n=3.15\times10^{28}$**. The sieve enforces this with an unconditional runtime abort, and `MertensHurst` folds the same bound into its build-aware cap.
+The P2 crossing is approximately $1.747\times10^{28}$. The bucket reach binds earlier with either standard bucket count. The Hurst Makefile defaults to `DIVISION_FREE=1` on x86-64 and `DIVISION_FREE=0` elsewhere. The latter removes this cache restriction. The next section concerns the separate cache indexed by consecutive denominators.
 
-The bucket-scheduler cap binds first when buckets are enabled. Build with `DIVISION_FREE=0` to remove this particular domain constraint; this is the default on ARM.
+## 7. Contiguous quotient cache, predictor and stepper
 
----
+**Source** — `../sieve/QuotientCache.h`, `src/QuotientPredictor.h`, `src/QuotientStepper.h`, `src/S1Q6.h`, `src/S1Q210.h`, `src/S1Q2310PairedSeam.h`, `src/S1Q30030Ladder.h`, `src/S2Q210.h`.
 
-## 7. Contiguous quotient cache and predictor widths
+### Quotient Cache
 
-**Source:** `../sieve/QuotientCache.h`, `src/MertensHurst.cpp`, `src/QuotientPredictor.h`, `src/S1.h`, `src/S1Q6.h`, `src/S1Q30.h`, `src/S1Q210.h`, `src/S1Q30030Ladder.h`, `src/S2.h`, `src/S2Q30.h`, `src/S2Q210.h`
+With `DIVISION_FREE=1` the contiguous cache stores one byte and one `UInt64` per denominator through $d_{\max}=\lceil\sqrt[3]{2n}\rceil$. At $10^{26}$ this is $584\,803\,548$. The cached narrow numerators are at most $10^{18}<2^{60}$.
 
-### Contiguous division-free cache
+`dCAP` is a `UInt64`, but `QuotientCache::init` takes a `UInt32`. The count fits through $n\approx(2^{32}-1)^3/2=3.9614\times10^{28}$. Check the computed count before narrowing it if the earlier limits are raised. At this boundary the payload alone is about 36 GiB.
 
-With `DIVISION_FREE=1`, S1/S2 precompute one `UInt8` shift and one `UInt64` multiplier for every denominator through
+### Quotient Predictor
 
-$$
-d_{\max}=\left\lceil\sqrt[3]{2n}\right\rceil.
-$$
+The $Q=210$ predictor uses step $h=210$ even when the $S_1$ reduction omits multiples of 11 or 13. For the wide $S_2$ tails, direct division precedes prediction. The unordered square keeps the large early quotients in `UInt128`.
 
-`dCAP` is calculated as `UInt64`, but `QuotientCache::count` and `QuotientCache::init` use `UInt32`. The cache first stops fitting when $d_{\max}>2^{32}-1$, at approximately
+Let $y$ be the numerator, $m$ the middle denominator and $d=m+h$ the next one. The predictor restricts the real second difference to less than one, i.e.,
 
 $$
-n=\frac{(2^{32}-1)^3}{2}=3.9614081\times10^{28}.
+2h^2y<m(m^2-h^2).
 $$
 
-Earlier constraints always bind first in the current code. This count becomes relevant after the outer representation and the applicable sieve limits have been redesigned. The cache payload itself is nine bytes per denominator, or about 38.65 GB at the count boundary. Extending the range requires a wider count and an explicit memory decision, not just a cast.
+The cube root supplies an initial estimate only. The code compares the quotients on dividing $y$ by $m$ and $m^2-h^2$ by $2h^2$. In case of equality it compares $2h^2(y\bmod m)$ with $m((m^2-h^2)\bmod 2h^2)$. The square and both remainder products fit in `UInt128`. The cubic product need never be formed.
 
-### Predictor paths
-
-The historical blanket requirement $n^{2/3}<2^{63}$ is not an algorithm-wide bound. Quotient width depends on the wheel and on whether the ordered or unordered path is active:
-
-| Path | Approximate first signed-quotient limit |
-|---|---:|
-| Ordered Q2/Q6 S2 predictor | $3.96\times10^{28}$ |
-| Q6 S1 predictor through $u$ | $7.21\times10^{29}$ |
-| Step-30 Q30 predictor | $1.19\times10^{30}$ |
-| Step-210 Q210 predictor | $8.32\times10^{30}$ |
-
-The current unordered-Q210 wide path preserves its early quotients as `UInt128`; when its step-210 predictor begins, the quotient has already fallen into the supported `UInt64` range. Consequently, the old $2.8\times10^{28}$ statement is **not** a ceiling on the Q210 profile, and the sieve/prime limits below bind first. Retained Q2 and ordered fallback builds still have their own earlier predictor contract.
-
-Some unordered Q6/Q30 wide entry points convert individual wide quotients to `Int128`. Those casts become another path-specific audit point near $n=2^{127}$, but they do not by themselves establish a complete profile-wide ceiling: the applicable direct/predictor transitions and every downstream evaluator must be checked together. Validation/direct-oracle paths may also be narrower than production and require a separate audit when extending a particular build.
-
----
-
-## 8. Coarse `Int32` Mertens state
-
-**Source:** `src/MertensHurst.cpp`, `src/S1Q30030Ladder.h`, `../sieve/SegmentedMertensSieve.h`
-
-The compressed Mertens representation stores its coarse samples in `Int32`. `M32`, `MPrev`, interval sums, thread offsets, and the prefix helpers therefore require every represented $M(x)$ for $x\le u$, including intermediate segment-prefix totals, to fit in signed 32 bits. This is separate from the `Int8` residual constraint below, and there is currently no release-mode range guard.
-
-There is no known analytic $n$ threshold. If the empirical envelope from [Table 6.1 of Hurst 2016](https://arxiv.org/pdf/1610.08551)
+For $q=\lfloor y/m\rfloor$ the inequality gives
 
 $$
-|M(x)|\le0.571\sqrt{x}
+q<\left(\frac{y^2}{2h^2}\right)^{1/3}<4.840\times10^{15}
+\qquad (h=210,\ y\le10^{26}).
 $$
 
-is extrapolated far beyond the $10^{16}$ range for which it was checked, an arbitrary range sum can be bounded conservatively by
+Thus $2q$ fits in `UInt64`. The predicted ranges have $y\ge12h$ and $q\ge1$. For $S_1$ the minimum span of eight steps and the upper limit of at most $y/2$ suffice. For $S_2$ the numerator is at least $u$. Consequently $m>3h$, and $y/(m-h)<3(q+1)/2\le2q+1$. Even the preceding seed $q'=\lfloor y/(m-h)\rfloor$ satisfies $q'\le2q$.
+
+The estimate $e=2q-q'$ is therefore nonnegative. Taking floors in the second difference gives $\lfloor y/d\rfloor-e\in\{-1,0,1,2\}$. In particular $ed\le y+d\le2y$. The correction product fits in `UInt64` for $y\le10^{18}$ and in `UInt128` otherwise. The subtraction $y-ed$ is used only when $ed\le y$.
+
+For extensions, $y\le h\,2^{95}$ suffices for $q<2^{63}$ under the same curvature test. The corresponding scales for steps 1, 30 and 210 are $3.96\times10^{28}$, $1.19\times10^{30}$ and $8.32\times10^{30}$. These are sufficient width tests. Ordered paths, smaller reductions and validation routines must be checked against their own transitions.
+
+### Quotient Stepper
+
+The stepper replaces repeated wide divisions in $S_1$ by divisions of 64-bit quantities. It advances eight sequences of increasing denominators. The maximum distance $H$ between consecutive denominators in one sequence is 40, 50 or 58 for the reductions by 210, 2310 or 30030, respectively. For a first denominator $d_0$ the code tests in `UInt128` that
 
 $$
-|M(b)-M(a)|\le |M(b)|+|M(a)|
+y\le d_0\left\lfloor\frac{2^{64}-1}{H}\right\rfloor .
 $$
 
-This makes the prefix-helper storage a concern around $u\approx3.54\times10^{18}$ or **$n=1.7\times10^{29}$**. A single global coarse sample $M(x)$ reaches `Int32` scale later, around $u\approx1.41\times10^{19}$ or **$n=1.4\times10^{30}$**. Both figures are planning estimates, not proofs.
+If the test fails, another method is used. Since the quotients decrease or stay constant, $q\delta$ fits in `UInt64` for every subsequent distance $\delta\le H$.
 
-Before approaching that scale, run a checked `Int64`-coarse validation build and then promote `M32`, `MPrev`, interval sums, thread offsets, and their helper interfaces together. The factor-11/factor-13 ladder's conservative bound, which currently embeds `2^31+128`, must be updated at the same time. The promotion approximately doubles the coarse and prefix-helper memory.
-
----
-
-## 9. `UInt64` sieve domain, `UInt32` primes, and byte encoding
-
-**Source:** `src/MertensHurst.cpp`, `../sieve/SegmentedMobiusSieve.h`, `../sieve/SegmentedMobiusSieve.cpp`
-
-Three representation limits meet at essentially the same scale:
-
-1. Primes are stored as `UInt32`, so the largest sieve prime $\sqrt u$ must not exceed $2^{32}-1$.
-2. The sieve stores its range, segment endpoints, hit positions, and many related coordinates in `UInt64`.
-3. The Möbius sieve stores accumulated odd ceil-log2 weights in a 7-bit byte field. The encoding is collision-free for every $u<2^{64}$; finalization uses an exact comparison.
-
-The current runtime cap is
+Write $y=qd+r$ and $D=d+\delta$. If $q\delta\le r$, the new remainder is $r-q\delta$. Otherwise put
 
 $$
-u\le(2^{32}-1)^2=18\,446\,744\,065\,119\,617\,025,
+e=q\delta-r,\qquad t=1+\left\lfloor\frac{e-1}{D}\right\rfloor .
 $$
 
-which also keeps $u<2^{64}$. Under the P1 default formula this is reached at approximately **$n=2.05\times10^{30}$**.
+Here $0<e\le qD$, so $1\le t\le q$. The new quotient is $q-t$ and the new remainder is $tD-e$. The multiplication and subtraction use unsigned arithmetic modulo $2^{64}$. Even if $tD$ wraps, the result is exact since $0\le tD-e<D<2^{64}$.
 
-Relaxing this is a coordinated redesign: widen the prime representation, widen sieve coordinates and APIs beyond `UInt64`, redesign the byte encoding, and audit every endpoint expression such as `L1 + B - 1` for overflow or saturation. Near the present theoretical cap there is not enough `UInt64` headroom to assume that a large segment length can always be added before taking a minimum.
+## 8. Ordinary and odd Mertens prefix sums
 
-The prime generator should also stop converting a floating-point square root directly to `UInt32`; a segmented or exact-integer generator would address that conversion and reduce its transient memory cost.
+**Source** — `src/MertensHurst.cpp`, `../sieve/SegmentedMertensSieve.h`, `../sieve/SegmentedOddMertensSieve.h`.
 
-The default $u$ is presently calculated as `double` and converted to `UInt64` before the hard-cap check. At this extension point, finiteness and representability must be checked before that conversion so an out-of-range floating value cannot be narrowed first.
-
----
-
-## 10. Floating-point transitions and the `UInt128` input ceiling
-
-**Source:** `src/MertensHurst.cpp`
-
-The main integer square root is seeded with floating point and then corrected by exact adjustment loops. It is therefore exact over the currently supported range. Not all later uses preserve that exact integer value, however:
-
-- `get_nu` converts the corrected root back to `double`. Once $\sqrt n>2^{53}$, equivalently $n>2^{106}\approx8.11\times10^{31}$, unit-by-unit representation is lost and `floor(nuRatio*sqrt(n))` is no longer guaranteed to match the mathematical expression bit for bit.
-- The default $u$, segment sizes, and several cutoffs are selected with `double`, `sqrt`, `cbrt`, and `log`. Most of these values choose a legal performance decomposition rather than the mathematical answer, but all callers must compute compatible boundaries.
-
-Formal extension should replace correctness-sensitive floating boundaries with exact or conservatively corrected integer calculations while leaving purely tuning-driven calculations floating point where harmless.
-
-The input type itself ends at
+The ordinary sieve supplies both $\mu$ and $M$ through $E$. The bridge uses $M$ through $\min(u,2T-1)$, where $T=E+1$. For larger lookup arguments the algorithm uses
 
 $$
-n\le2^{128}-1\approx3.4028\times10^{38}.
+M(q)=M_2(q)-M_2(\lfloor q/2\rfloor),\qquad
+M_2(x)=\sum_{\substack{j\le x\\j\text{ odd}}}\mu(j).
 $$
 
-Before approaching that endpoint, `isqrt_u128` also needs an end-of-domain audit. Its floating seed can round to $2^{64}$ before conversion to `UInt64`, and its correction expression increments a `UInt64` candidate before widening it to `UInt128`. The seed must be range-checked and the increment and square must be widened or special-cased.
+The odd sieve therefore starts at $T$, overlapping the bridge. Without this reduction the ordinary sieve continues through $u$.
 
----
+### Initial values and temporary sums
 
-## 11. Default `Int8` residual array `R`
+The ordinary `Int16` phase ends at the first segment boundary at or above $\min(\nu_n,\lfloor0.97\cdot7\,613\,644\,886\rfloor)$. At $10^{26}$ this is $7\,395\,113\,880$, below the first occurrence of $|M(x)|=2^{15}$. The following ordinary phase uses `Int32`.
 
-**Source:** `../sieve/SegmentedMertensSieve.h`
-
-The compressed Mertens representation stores residuals as `Int8` over intervals of `STRIDE == 1 << STRIDE_LOG`. If the prefix sum of $\mu$ within any interval exceeds $[-128,127]$, this overflows silently.
-
-A heuristic from Ng in ["The distribution of the summatory function of the Mobius function"](https://www.cs.uleth.ca/~nathanng/RESEARCH/mobiusshort.pdf) treats $\mu$ as independent random variables with $\Pr(\mu(k)\ne0)=6/\pi^2$. The expected maximum short sum over $[1,X]$ in intervals of length $H$ is
+To start the odd sieve the code saves ordinary values during the first phase and computes
 
 $$
-\max |M(x+H)-M(x)|\sim
-\sqrt{\frac{12H}{\pi^2}\log\left(\frac{X}{H}\right)}.
+M_2(E)=\sum_{j\ge0}M(\lfloor E/2^j\rfloor).
 $$
 
-Setting this equal to 128 gives:
+There are at most 64 positive arguments, 44 at $10^{26}$. Given correct ordinary values, the `Int64` sum has magnitude at most $64\cdot2^{31}$. The code checks that all values were collected and that the seed fits in `Int32`.
 
-| `STRIDE_LOG` | $H$ | Heuristic maximum $u$ |
+In either sieve the interval sums, the local sums within each thread and the offsets obtained by scanning the thread totals have the same width as the coarse samples. They are differences of prefix sums. Even when each endpoint fits, the difference can exceed the signed range. This applies to `Int16` as well as `Int32`.
+
+In the odd sieve the stored coarse value is the **minimum represented $M_2$ in the block plus 128**. Thus the shifted sample, the incoming prefix, and the addition of the residual at lookup must all fit. Widening the result after the addition is too late. If $A$ bounds the absolute prefix values over the relevant range, sufficient tests for a signed $w$-bit implementation are
+
+$$
+2A\le2^{w-1}-1,\qquad A+128\le2^{w-1}-1\quad\text{(second test for odd samples only)} .
+$$
+
+The first test can be replaced by bounds on the actual differences. The seed check and the residual proof in Section 11 do not establish these tests.
+
+### Estimated scale
+
+As a planning estimate, extrapolate the observed scale $0.571\sqrt{x}$ for $|M(x)|$ from [Table 6.1 of Hurst (2016)](https://arxiv.org/pdf/1610.08551). Summing the estimates at the halved arguments gives the conservative model
+
+$$
+A_2(u)=\frac{0.571\sqrt u}{1-2^{-1/2}} .
+$$
+
+At the P2 endpoint for $10^{26}$ this gives $4.00\times10^8$ for a prefix and $8.00\times10^8$ for a difference. The following crossings are **heuristic**.
+
+| Quantity reaching `Int32` scale | Endpoint | P2 input for that endpoint |
+|---|---:|---:|
+| Odd interval difference, $2A_2$ | $3.03\times10^{17}$ | $2.17\times10^{27}$ |
+| Shifted odd sample, $A_2+128$ | $1.21\times10^{18}$ | $1.89\times10^{28}$ |
+| Ordinary interval difference, if sieving through $u$ | $3.54\times10^{18}$ | $1.01\times10^{29}$ |
+| Ordinary sample, if sieving through $u$ | $1.41\times10^{19}$ | $8.86\times10^{29}$ |
+
+For a checked run, compute the temporary sums, offsets, coarse samples, carries and lookups in `Int64` and check each against its production width before narrowing. A permanent widening would also require changing the $2^{31}+128$ constant in the grouped $S_1$ bound.
+
+## 9. Sieve coordinates, primes and byte encoding
+
+**Source** — `src/MertensHurst.cpp`, `../sieve/SegmentedMobiusSieve.cpp`, `../sieve/SegmentedOddMobiusSieve.cpp`.
+
+The prime list uses `UInt32` and the sieve coordinates use `UInt64`. The runtime requires
+
+$$
+u\le(2^{32}-1)^2=18\,446\,744\,065\,119\,617\,025 .
+$$
+
+The P2 crossing is approximately $1.344\times10^{30}$. The mathematical bound on the prime list does not ensure that expressions such as `L1 + B - 1` fit before the endpoint is clipped. For packed odd entries a span of $B$ positions covers up to $2B$ original integers. Check the remaining distance before adding either span. Near the type limit, the first odd multiple of $p^2$ at or above a segment start may also exceed `UInt64`, even when $p^2$ fits.
+
+Each sieved prime contributes the least odd integer at least $\log_2 p$ to the logarithmic weight. For $m<2^{64}$ there are at most 15 distinct prime divisors, since the product of the first 16 primes exceeds $2^{64}$. The sum of the weights is less than $\log_2 m+2\cdot15<94$ for $m>1$. Thus the seven weight bits suffice in both sieves. If the coordinate range is widened, recheck the encoding and the final comparison, the prime type, and the conversion of the square root used to generate the primes.
+
+## 10. Floating-point transitions and input width
+
+**Source** — `src/MertensHurst.cpp`.
+
+`isqrt_u128` corrects its floating-point estimate by integer comparisons. `get_nu` then multiplies the integer root by the split ratio in binary64. The root itself is exact in binary64 through $2^{53}$, corresponding to $n=2^{106}\approx8.113\times10^{31}$. The product may round earlier. The split and sieve endpoint can vary provided the actual integers pass the required tests and all parts of the calculation use the same boundaries.
+
+The scaling factor and split ratio must be positive and finite. The sieve target and the initial split must fit in `UInt64`, and the split must be positive even at the smallest argument $\lfloor n/N\rfloor$. For each stored cutoff one needs
+
+$$
+d\left\lfloor\frac{\lfloor y/d\rfloor}{\nu_{\lfloor y/d\rfloor}+1}\right\rfloor \le 2^{64}-1.
+$$
+
+For a common split only $d=1$ is needed. With individual splits also check $d=2$ and, for $Q=6$, $d=3,6$. It suffices to check $y=n$. For example, $n=10^{24}$, $u=10^{16}$ and `--nu-ratio 2e-8` give $N=10^8$ and $\nu_n=20\,000$, but $\kappa_n=49\,997\,500\,124\,993\,750\,312$ exceeds `UInt64`. The code does not check this bound.
+
+For fixed $d$, the remaining rows have $z=\lfloor y/d\rfloor\le \lfloor n/d\rfloor/2$. Writing $r=\lfloor\sqrt z\rfloor$, the cutoff before scaling is at most $(r+2)/(c(1-10^{-12}))$ since $z\le r(r+2)$, and the factor allows for floating-point rounding. When the width test is needed ($n>2^{64}-1$), $\lfloor\sqrt{n/d}\rfloor>10^9$ and the initial split exceeds 13,860. Thus the decrease by a factor close to $\sqrt{2}$ more than covers the rounding and the added one in the first denominator.
+
+The input type ends at $2^{128}-1\approx3.403\times10^{38}$. Near this endpoint the initial square-root estimate can round to $2^{64}$. The increment in the correction loop can also wrap before it is widened. Both operations need an explicit endpoint case before extending `isqrt_u128` that far.
+
+## 11. Signed byte residuals
+
+**Source** — `../sieve/SegmentedMertensSieve.h`, `../sieve/SegmentedOddMertensSieve.h`, `Makefile`.
+
+### Ordinary sieve
+
+The ordinary coarse sample is $M$ at the first position of the block. Each residual is the sum of the subsequent Möbius values through its position. With the P2 default `SIEVE_STRIDE_LOG=8` this allows up to 255 terms. There is no general release-mode check that the residual stays in $[-128,127]$.
+
+The short-interval model of [Ng](https://www.cs.uleth.ca/~nathanng/RESEARCH/mobiusshort.pdf) gives the estimate
+
+$$
+\max |M(x+H)-M(x)|\sim\sqrt{\frac{12H}{\pi^2}\log(X/H)}
+$$
+
+for intervals of length $H$ through $X$. Equating the estimate to 128 gives the following scales for the ordinary sieve. The actual blocks are aligned and contain residuals of several lengths.
+
+| `SIEVE_STRIDE_LOG` | Block length $H$ | Estimated $X$ |
 |---:|---:|---:|
-| 7 | 128 | $\infty$ (proved) |
-| 8 | 256 | $1.9\times10^{25}$ |
-| 9 | 512 | $1.4\times10^{14}$ |
-| 10 | 1024 | $5.3\times10^8$ |
+| 7 | 128 | No restriction from the residual |
+| 8 | 256 | $1.86\times10^{25}$ |
+| 9 | 512 | $1.38\times10^{14}$ |
+| 10 | 1024 | $5.31\times10^8$ |
 
-At `STRIDE_LOG=7`, overflow is mathematically impossible: every interval of 128 consecutive integers contains at least $\lfloor128/4\rfloor=32$ multiples of four, which are non-squarefree and have $\mu=0$. At most 96 values can be non-zero, so $|\text{residual}|\le96<128$.
+The earlier ordinary computation through $13\,694\,622\,981\,236\,974$ reported no overflow. This observation does not prove the bound for every block alignment. At $10^{26}$ the P2 ordinary sieve only extends through $19\,000\,000\,015\,921$.
 
-No overflow was observed through $u=13\,694\,622\,981\,236\,974$ in the completed $10^{25}$ computation. The ordinary Q210 target retains stride 8 for speed and therefore remains heuristic; `make q210-coupled-record` selects stride 7 and supplies the hard proof. The stride-8 heuristic ceiling is beyond every currently reachable sieve representation bound, while strides 9 and 10 are appropriate only for the smaller ranges shown above.
+A block of 128 consecutive integers contains 32 multiples of four, so every residual has magnitude at most 96. For this guarantee use `make EXTRA_CXXFLAGS=-DSIEVE_STRIDE_LOG=7` with P2 or `make p1 EXTRA_CXXFLAGS=-DSIEVE_STRIDE_LOG=7` with P1. This option leaves the packed odd stride unchanged.
 
----
+### Odd sieve
+
+The odd sieve always uses blocks of at most 256 odd integers. Let $P_i$ be the local sum through the $i$th stored value, $1\le i\le m\le256$, and $p=\min_{1\le i\le m}P_i$. The preceding prefix $P_0$ is excluded. The local sums fit in `Int16`. Any two of them differ by at most $m-1\le255$, so
+
+$$
+-128\le P_i-p-128\le127.
+$$
+
+Adding $p+128$ to the incoming prefix and storing $P_i-p-128$ as the residual gives the correct sum. The residuals therefore cannot overflow a signed byte. The shifted coarse value still requires the check in Section 8.
 
 ## 12. Intermediate accumulators and final result
 
-**Source:** `src/MertensHurst.cpp`, `src/OuterRecovery.h`, `src/S1.h`, `src/S1Q6.h`, `src/S1Q30.h`, `src/S1Q210.h`, `src/S1Q30030Ladder.h`, `src/S2.h`, `src/S2Q6.h`, `src/S2Q6Modes.h`, `src/S2Q30.h`, `src/S2Q210.h`
+**Source** — `src/MertensHurst.cpp`, `src/S1Q210.h`, `src/S1Q2310PairedSeam.h`, `src/S1Q30030Ladder.h`, `src/S2Q210.h`, `src/OuterRecovery.h`.
 
-The final S1 and S2 values are $O(x^{2/3})$ per argument $x$ and largely cancel to produce $M(x)$, but running partial sums can be substantially larger than their final values. The $10^{18}$ narrow/wide dispatch is an implementation policy, not by itself a proof that every narrow accumulator fits `Int64`.
-
-The original all-Q2 estimates do not prove the current transformed paths. The Q210 record profile combines native Q210 S2, Q210 S1, and a selective factor-11/factor-13 S1 ladder. A useful extension proof must bound the actual Q210 mode coefficients, boundary updates, compact atomics, per-thread reductions, and their incomplete cancellation. Individual period kernels fitting their destination type does not prove that the sum of many periods fits.
-
-The ladder currently combines at most four completed-Q210 components in one narrow result. If $K$ is its largest narrow common $\kappa$, the implementation evaluates the conservative bound
+These bounds apply to the native P2 $Q=210$ computation for $n\le10^{26}$, assuming correct sieve values, prefix sums and quotients. A row with argument $y=\lfloor n/a\rfloor$ is narrow through $y=10^{18}$ and wide thereafter. Before the additional groupings by 11 and 13, its contribution to the final sum is
 
 $$
-4\cdot48\left\lceil\frac{K}{210}\right\rceil(2^{31}+128)
+\mu(a)\bigl(C_{210}(\kappa_y)M(\nu_y)-A_a-R_a\bigr).
 $$
 
-in `UInt128` before allocating the ladder maps and falls back to native Q210 S1 if it exceeds `INT64_MAX`. At `nuRatio=0.9`, $K\le1\,111\,111\,111$ throughout the narrow $y\le10^{18}$ path, so this bound is approximately $2.182\times10^{18}$, or 23.7% of `INT64_MAX`. The combined narrow destination update is independently formed in `Int128` and range-checked before storage. Other narrow accumulation sites do not all have equivalent checked bounds.
+Each accumulator starts at zero. Only the $S_1$ sums $A_a$ are grouped. Each row retains its own boundary term and $S_2$ tail $R_a$. The unordered square $U_{210}$ is accumulated separately.
 
-Wide partial values, unordered-S2 totals, thread reductions, and final recovery use `Int128`, but their additions are not generally checked for overflow. This is not a practical concern near $10^{26}$; it remains a proof obligation for a much larger extension.
+The estimates below bound sums of absolute values. They apply to partially accumulated rows, individual chunks and different orders of addition.
 
-Production recovery computes $M(n)$ in `Int128`, but the public API returns `Int64`. The production narrowing is protected only by debug assertions, and the optional `FULL_RECOVERY=1` path also returns `Int64`. Thus the public contract additionally assumes
+| Quantity | Narrow (`Int64`) | Wide (`Int128`) |
+|---|---:|---:|
+| $S_1$ including grouping and boundary | $<3.101\times10^{18}$ | $<3.101\times10^{22}$ |
+| $R_a$ | $<2.597\times10^{18}$ | $<3.650\times10^{26}$ |
+| Entire compact row | $<5.698\times10^{18}$ | $<3.650\times10^{26}$ |
+| Off-diagonal sum for one larger index in $U_{210}$ | $<5.528\times10^{18}$ | Bounded by the full square below |
+
+### $S_1$ and the boundary term
+
+Let $r=\lfloor\sqrt y\rfloor$. For the P2 split, $\nu_y+1\ge19r/20$. Indeed the exact product is on a grid of spacing $1/20$, and the binary64 error for $r\le10^{13}$ is less than $0.01$. Even if an integral product rounds down before truncation, the added one suffices. Since $y\le r(r+2)$,
 
 $$
-\texttt{INT64\_MIN}\le M(n)\le\texttt{INT64\_MAX},
+\kappa_y\le\left\lfloor\frac{20(r+2)}{19}\right\rfloor .
 $$
 
-for which this code supplies no useful fixed input threshold. Before that assumption becomes questionable, add unconditional release-mode checks to both recovery paths or widen the API and its formatter to `Int128`.
+Let $K$ be this upper bound at the largest root of the relevant width, $C=48\lceil K/210\rceil$ and $D=2^{31}+128$. There are at most $C$ denominators coprime to 210 and each coarse sample plus residual has magnitude at most $D$.
 
----
+| Width | $K$ | $C$ |
+|---|---:|---:|
+| Narrow | 1,052,631,581 | 240,601,536 |
+| Wide | 10,526,315,789,475 | 2,406,015,037,632 |
 
-## 13. Int32 segment capacity and phase memory
+A denominator contributes one ordinary lookup for $q<2T$ or at most two odd lookups for $q\ge2T$. Although the sieves overlap, these two sets of arguments are disjoint. Each lookup belongs to one segment of its sieve. Thus the row's own contribution is bounded by $2CD$.
 
-**Source:** `src/MertensHurst.cpp`, `../sieve/SegmentedMertensSieve.h`, `../sieve/SegmentedOddMertensSieve.h`
+During Loop 0/1 the additional reductions by 11 and 13 can bring in terms with numerators $\lfloor y/11\rfloor$, $\lfloor y/13\rfloor$ and $\lfloor y/143\rfloor$. Each uses only denominators coprime to 210, with upper limit at most $K$. For each numerator, clipping to the current segment makes the intervals disjoint across segments. If the $143a$ row is absent, the correction for that numerator replaces its interval. It does not introduce a fifth component. These three contributions use ordinary values only and together cost at most $3CD$.
 
-Int16 retains its original small segment size and transition bound. Int32
-capacity is separate: by default it is four times `getSegmentSize(n,u)`,
-clamped to the remaining stencil-aligned Loop 0/1 interval. Active spans grow
-approximately as $\max(B_{16},2L^2/u)$, up to that capacity. A positive
-`--loop01-int32-segment-size` selects fixed spans instead. Alignment and
-endpoint arithmetic are checked before allocation; the final span may be
-shorter. Ordinary-M checkpoints and the odd-prefix seed use the actual final
-endpoint, independently of the number of Int32 segments.
+The boundary term $C_{210}(\kappa_y)M(\nu_y)$ contributes at most $CD$, since $C_{210}$ counts denominators coprime to 210. This gives $6CD$ including all $S_1$ and boundary updates.
 
-With stride 256, Int32 segment storage is approximately
-$2B_{32}+9\lceil B_{32}/256\rceil$ bytes for Mobius values, residuals, coarse
-samples, and prefix workspace. At $10^{26}$ with the P2 defaults, automatic
-capacity is **2,321,605,440 entries**, about **4.40 GiB** of segment storage.
-The compact outer state is about **39.65 GiB** during Loop 0/1 and **20.60
-GiB** after its temporary arrays are released. Earlier compaction allocations
-have a separate peak and must also be included in a whole-process budget.
+For the grouped kernel alone the code tests $4CD$ in `UInt128` using the actual largest narrow cutoff. The P2 upper bound is $2\,066\,751\,580\,162\,719\,744$. If the test fails, the code uses the ungrouped $Q=210$ kernel. It also forms a combined narrow destination update in `Int128` and checks it before storage. These tests cover the grouped update only.
 
-Obsolete Int16/Int32 buffers and prefix workspaces are explicitly released
-before the next representation is allocated. At a Loop 2 cap of
-$4\times10^{11}$, the P2 quarter-cap bridge requires about **96.41 GiB** of
-segment storage. After releasing it, the packed-odd representation requires
-about **387.08 GiB**, using $B+10\lceil B/256\rceil$ bytes. Its combined
-segment and retained outer state is therefore about **407.68 GiB**, before
-prime/bucket storage, allocator retention, thread state, and system usage.
+### $S_2$ coefficients and tails
 
-These are allocation-model values, not a guarantee of zero memory pressure.
-Bucket vectors retain their peak capacities, and freed allocations may remain
-resident. A 512-GiB machine still needs explicit allowance for those costs
-and background workloads; decreasing Int32 capacity alone does not reduce
-the dominant packed-odd allocation.
+For a fixed cutoff $t$, write
+
+$$
+F(q)=F_{210}(q;t)=\sum_{\substack{e\mid210\\e\le t}}\mu(e)C_{210}(\lfloor q/e\rfloor).
+$$
+
+There are sixteen nonempty choices of divisors. For each, with $P=210^2=44\,100$,
+
+$$
+F(q)=s\lfloor q/P\rfloor+v(q\bmod P).
+$$
+
+The table constructor checks the slopes and the `Int16` remainders. Direct evaluation of the divisor sum for all sixteen choices and $0\le q<P$ gives $-339\le v(q)\le10\,080$. For the estimates below it suffices to use the full `Int16` range. The largest absolute slope is $10\,080$, so
+
+$$
+|F(q)|\le\frac{8}{35}q+32\,768 .
+$$
+
+Even for a pair of coefficients, the product and both additions fit in the corresponding signed type. For $w=64,128$,
+
+$$
+20\,160\left\lfloor\frac{2^w-1}{44\,100}\right\rfloor+65\,536<2^{w-1}.
+$$
+
+The 64-bit case is also checked at compile time.
+
+The tail $R_a$ uses odd $b$ with $N<b\le\nu_y$ and $q=\lfloor y/b\rfloor$. Since $1/b\le\frac12\int_{b-2}^b dt/t$ for odd $b\ge3$, the sum of reciprocals of the odd integers through $X$ is at most $1+\frac12\log X$. Thus for $y\le Y$ and $\nu_y\le X$ the absolute sum is bounded by
+
+$$
+J(Y,X)=\frac{8}{35}Y\left(1+\frac12\log X\right)+32\,768X .
+$$
+
+Taking $(Y,X)=(10^{18},10^9)$ and $(10^{26},10^{13})$ gives the two tail bounds in the table. Adding $6CD$ gives the bounds for the compact accumulators, including intermediate atomic updates.
+
+### Unordered square and final summation
+
+Fix the larger index $b$ in the square. For each $a<b$ there are at most two coefficients at $q=\lfloor\lfloor n/b\rfloor/a\rfloor$. When $\lfloor n/b\rfloor\le10^{18}$ the narrow off-diagonal sum is bounded by $2J(10^{18},2^{32})<5.528\times10^{18}$. The diagonal is evaluated separately and combined in `Int128`.
+
+For the entire square use the simpler bound $|F(q)|\le q$. Indeed $F(0)=0$ and every first difference is $0$ or $\pm1$. Counting both orders of each off-diagonal pair and each diagonal once gives
+
+$$
+|U_{210}|
+\le \sum_{a,b\le N}\left\lfloor\frac{n}{ab}\right\rfloor
+\le n\left(\sum_{a\le N}\frac1a\right)^2
+\le n(1+\log N)^2<5.374\times10^{28}.
+$$
+
+This also bounds the wide rows of the square, the thread totals and any partial reduction. With the actual $N$ at $10^{26}$ the bound is below $5.11\times10^{28}$.
+
+There are fewer than $2^{32}$ compact rows and their final weights are $\pm1$. The absolute sum including the square is less than
+
+$$
+2^{32}\cdot3.650\times10^{26}+5.374\times10^{28}
+<1.57\times10^{36}<2^{127}.
+$$
+
+Thus the final summation fits in `Int128`. The public result is returned as **`Int64`**. In the default build the final narrowing is checked only when assertions are enabled. The computed $M(10^{26})$ fits, but the absolute bounds above do not prove the return width for all inputs. Larger inputs would warrant an unconditional check or a wider return type. The alternative `FULL_RECOVERY=1` path also returns `Int64` and requires its own intermediate bounds.
+
+## 13. Segment capacity and memory requirements
+
+**Source** — `src/MertensHurst.cpp`, `src/MertensHurst.h`, `../sieve/SegmentedMertensSieve.h`, `../sieve/SegmentedOddMertensSieve.h`.
+
+All capacities below count **stored entries**. The two sieve layouts cover different numbers of original integers for the same capacity.
+
+### First phase (Loops 0 and 1)
+
+The `Int16` segments keep their original size. For `Int32` the automatic capacity is four times `getSegmentSize(n,u)`, rounded up to a multiple of $13\,860$ and limited to the remaining interval through $E$. For a segment beginning at $\ell$, the active length grows approximately as $\max(B_{16},2\ell^2/u)$ up to capacity, where $B_{16}$ is the initial segment length. The code compares $\ell^2$ with half the capacity times $u$ before doubling it. A positive `--loop01-int32-segment-size` selects fixed lengths, subject to alignment and the last endpoint. The subdivision leaves $E$ unchanged.
+
+With ordinary stride 256, a capacity of $B$ entries requires about $2B+9\lceil B/256\rceil$ bytes for the Möbius values, residuals, coarse samples and prefix workspace. At $10^{26}$ the automatic `Int32` capacity is $2\,321\,605\,440$ entries, or **4.40 GiB**. The active outer arrays occupy approximately **39.65 GiB** in this phase and **20.60 GiB** after the temporary arrays are released.
+
+The worklist initially reserves space for the reduction by 6. After removing rows divisible by 5 or 7, the code compacts the worklist if at least one eighth of its capacity is unused. At $10^{26}$ the initial reservation is $722\,009\,672$ entries and the compacted worklist contains $526\,394\,362$ entries. The figures above include the compacted worklist.
+
+### Second phase (Loop 2)
+
+Let $F=13\,860$ and let $B$ now denote the Loop 2 capacity. The code rounds `--segment-cap` up to a multiple of $F$ and takes the smaller of this and
+
+$$
+1920F\left(1+\left\lfloor\frac{\lceil\sqrt{2u}\rceil+1}{F}\right\rfloor\right).
+$$
+
+The bridge uses at most $F\max(1,\lfloor B/(4F)\rfloor)$ entries. It reuses the Möbius buffer for the residuals, requiring about $b+9\lceil b/256\rceil$ bytes for $b$ entries. Once the bridge is released, $B$ odd entries cover $2B$ original integers and require about $B+10\lceil B/256\rceil$ bytes, including the block minima.
+
+| `--segment-cap` at $10^{26}$ | Aligned $B$ | Bridge | Odd sieve | Odd sieve and active outer arrays |
+|---|---:|---:|---:|---:|
+| $12\,000\,000\,000$ (default) | 12,000,001,860 | 2.89 GiB | 11.61 GiB | 32.21 GiB |
+| $400\,000\,000\,000$ (profile) | 400,000,001,940 | 96.41 GiB | 387.08 GiB | 407.68 GiB |
+
+Peak memory also depends on the earlier compaction arrays, prime and bucket storage, quotient caches, thread workspaces, and memory retained by the allocator. Decreasing the first-phase capacity alone leaves the large odd allocation unchanged.

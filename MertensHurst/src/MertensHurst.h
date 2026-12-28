@@ -6,13 +6,15 @@
 // Single entry point: MertensHurst(n), with absolute input bounds
 // 10^8 <= n <= 10^26. Depending on the compiled Loop 2 sieve mode, the
 // default split additionally needs n >= 2.129e8 to 2.372e8.
-// The q210-coupled-record build gives a rigorous Int8 residual bound.
+// See INPUT_BOUNDS.md for the exact limits and the Int8 residual bounds.
 //
-// Internally uses an O(n^{2/3}) combinatorial algorithm:
+// Internally uses an O(n^{2/3+epsilon}) combinatorial algorithm:
 //   1. Initial sieve of mu over [1, nu] to identify squarefree indices
+//      and, with common splits, compute the unordered S2 sum
 //   2. Loop 0/1: segmented sieve with S2+S1 updates (16-bit then 32-bit M)
-//   3. Loop 2: large-segment sieve with S1 updates only (R aliases mu)
-//   4. Back substitution to recover M(n) from partial values
+//   3. Loop 2: large-segment sieve with S1 updates only (odd sieve for P2)
+//   4. Recover M(n) by Mobius inversion or, with individual splits at
+//      Q=2 or Q=6, by full back substitution
 // ============================================================================
 
 #include "types.h"
@@ -32,9 +34,9 @@
 //                P2: clamp(0.70 - 0.025*(log10(n) - 18), 0.30, 0.70)
 //              Mutually exclusive with uOverride.
 //
-// nuRatio:    S1/S2 split ratio. get_nu(x) = floor(nuRatio * sqrt(x)).
-//              The compiled default is 0.90 for P1 and 0.95 for P2. Explicit
-//              values must be > 0. Affects performance, not correctness.
+// nuRatio:    S1/S2 split ratio. get_nu(x) = floor(nuRatio * floor(sqrt(x))).
+//              The compiled default is 0.90 for P1 and 0.95 for P2. The split
+//              must be positive and strictly below u.
 //
 // loop01Int32SegmentSize: maximum entries per Int32 Loop 0/1 segment.
 //              Default 0 grows active spans with 2*L^2/u, up to four times

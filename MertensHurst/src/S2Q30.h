@@ -16,7 +16,6 @@
 #include <cassert>
 #include <limits>
 #include <type_traits>
-#include <utility>
 
 namespace CoherentS2Q30 {
 
@@ -513,16 +512,6 @@ static inline void dispatch(
         }
         previous = cutoffs[cell];
     }
-}
-
-template<typename Callback>
-static inline void dispatchCoherent(
-    UInt64 x1,
-    UInt64 x2,
-    UInt64 commonNu,
-    Callback&& callback
-) {
-    dispatch(x1, x2, commonNu, std::forward<Callback>(callback));
 }
 
 } // namespace S2Q30Detail

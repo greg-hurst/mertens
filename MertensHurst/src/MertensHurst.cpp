@@ -54,7 +54,7 @@
 #define USE_BUCKET_SIEVE 1
 #endif
 
-// The normal path uses exact outer Q=6 transforms for S1 and S2. Compile with
+// Q=6 also supplies the fallback for Q=30 and Q=210. Compile with
 // both controls disabled to retain the original all-Q=2 path as an oracle.
 #ifndef MERTENSHURST_S1_OUTER_Q6
 #define MERTENSHURST_S1_OUTER_Q6 1
@@ -99,9 +99,7 @@ static_assert(MERTENSHURST_S2_OUTER_Q6 == 0 || MERTENSHURST_S2_OUTER_Q6 == 1,
 static_assert(!UseS2OuterQ6 || UseS1OuterQ6,
               "S2 outer Q=6 requires the Q=6 global/S1 state");
 
-// Coherent Q=6 uses one split point for every active divisor in an outer
-// group. Keep it separate from the production default until the complete
-// optimized contract has passed its exactness and timing gates.
+// Coherent Q=6 uses one split point for every active divisor in an outer group.
 #ifndef MERTENSHURST_COHERENT_Q6
 #define MERTENSHURST_COHERENT_Q6 0
 #endif
@@ -251,10 +249,10 @@ static constexpr bool NeedsOuterHash = !UseS1OuterQ6 || UseFullRecovery;
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdlib>
 #include <iostream>
 #include <limits>
 #include <omp.h>
-#include <stdexcept>
 #include <sys/time.h>
 #include <type_traits>
 #include <vector>
@@ -356,9 +354,8 @@ UInt64 MertensComputer::isqrt_u128(const UInt128& a) {
     return x;
 }
 
-// nu_y = floor(c * sqrt(y)). Bigger c means more
-// work in S1 (cheap per-term: just an array lookup) and less in S2
-// (expensive: sums over M). The tuned default depends on Loop2SieveP.
+// nu_y = floor(c * floor(sqrt(y))). Bigger c means less
+// work in S1 and more in S2. The tuned default depends on Loop2SieveP.
 UInt64 MertensComputer::get_nu(const UInt128& x) {
     return static_cast<UInt64>(mNuRatio * static_cast<double>(isqrt_u128(x)));
 }
@@ -544,7 +541,7 @@ Int64 MertensComputer::compute(UInt128 n, bool profile, UInt64 segmentCap,
         std::abort();
     }
     // n/u is the outer-index extent. The S1/S2 boundary for each argument y
-    // is nu_y = floor(nuRatio*sqrt(y)).
+    // is nu_y = floor(nuRatio*floor(sqrt(y))).
     const UInt128 outerCount128 = n / u;
     if (__builtin_expect(
             outerCount128 >= UInt128(std::numeric_limits<UInt32>::max()),
@@ -1229,7 +1226,7 @@ Int64 MertensComputer::compute(UInt128 n, bool profile, UInt64 segmentCap,
     //       - 1_{(j,6)=1} sum_{d|6, dj<=N} mu(d) T1_{dj}
     //       - 1_{j odd}   sum_{d|2, dj<=N} mu(d) T2_{dj}.
     //
-    // The normal outer-Q6 path stores the complete transform
+    // The individual-split outer-Q6 path stores the complete transform
     //
     //   P_j = A_j
     //       - 1_{(j,6)=1} sum_{d|6, dj<=N} mu(d)(T1_{dj}+T2_{dj}).
@@ -1241,15 +1238,13 @@ Int64 MertensComputer::compute(UInt128 n, bool profile, UInt64 segmentCap,
     // incompatible with full per-slot back substitution.
     //
     // Zero completion extends every hot group to the full divisor set. Its
-    // four scalar constants cancel, so every slot starts at zero, auxiliary
+    // constant terms cancel, so every slot starts at zero, auxiliary
     // slots stay zero, and signed recovery sees only the completed hot groups.
     // A failed completion guard restores the entire retained invariant above.
     //
-    // The natural paths retain A_j in every square-free slot, including the
+    // The individual splits retain A_j in every square-free slot, including the
     // auxiliary slots divisible by 2 or 3, and therefore also permit complete
-    // back substitution. All paths retain the leading constant in those slots;
-    // the coherent grouped correction is closed only under signed final-value
-    // recovery as stated above.
+    // back substitution.
     //
     // The retained paths start partialValues with the leading 1 in A_j; zero
     // completion starts them at zero. The boundary term is added incrementally
@@ -3687,12 +3682,15 @@ Int64 MertensComputer::compute(UInt128 n, bool profile, UInt64 segmentCap,
     }
 
     // ========================================================================
-    // Square-free Mobius finalization. For both the Q2 and Q6 invariants,
+    // Square-free Mobius finalization. For both Q2 and Q6 with individual splits,
     //
     //   P_i = sum_{m: i*m<=nu, i*m square-free} W_{i*m}.
     //
-    // Production obtains W_1=M(x) directly by Mobius inversion. The oracle
+    // Obtain W_1=M(x) directly by Mobius inversion. The full recovery
     // build retains decreasing-i back substitution of every W_i.
+    //
+    // With common splits, subtract the unordered S2 sum from the signed
+    // sum of the grouped contributions.
     // ========================================================================
 
 #ifndef NDEBUG
@@ -3776,6 +3774,25 @@ Int64 MertensComputer::compute(UInt128 n, bool profile, UInt64 segmentCap,
 
         std::cout << std::endl;
         std::cout << "-------------- Parameters -------------------" << std::endl;
+        constexpr int configuredQ = MERTENSHURST_Q210_COUPLED ? 210
+                                  : MERTENSHURST_Q30_COUPLED ? 30
+                                  : UseS1OuterQ6 ? 6 : 2;
+        int activeQ = UseS1OuterQ6 ? 6 : 2;
+#if MERTENSHURST_Q30_COUPLED
+        if (useQ30Coupled) activeQ = 30;
+#endif
+#if MERTENSHURST_Q210_COUPLED
+        if (useQ210Coupled) activeQ = 210;
+#endif
+        std::cout << "      Algorithm: Hurst, "
+                  << (UseCoherentQ6 ? "common split" : "individual splits")
+                  << ", Q=" << activeQ;
+        if (activeQ != configuredQ)
+            std::cout << " (configured Q=" << configuredQ << ")";
+        std::cout << ", " << (UseFullRecovery ? "full recovery" : "isolated value")
+                  << std::endl;
+        std::cout << " OpenMP maximum: " << omp_get_max_threads() << std::endl;
+        std::cout << "    Segment cap: " << segmentCap << " entries" << std::endl;
         std::cout << "              u: " << u << std::endl;
         std::cout << "        nuRatio: " << mNuRatio << std::endl;
         std::cout << "            B16: " << B16 << std::endl;
@@ -3825,7 +3842,7 @@ Int64 MertensComputer::compute(UInt128 n, bool profile, UInt64 segmentCap,
 #endif
 #if MERTENSHURST_Q210_COUPLED
         std::cout << "Coupled Q210: "
-                  << (useQ210Coupled ? "active" : "Q30 fallback")
+                  << (useQ210Coupled ? "active" : useQ30Coupled ? "Q30 fallback" : "Q6 fallback")
                   << std::endl;
         if (!useQ210Coupled) {
 #if MERTENSHURST_S1_Q30030_FORCE_Q210_FALLBACK
@@ -3858,30 +3875,33 @@ Int64 MertensComputer::compute(UInt128 n, bool profile, UInt64 segmentCap,
                               ? "no eligible pairs"
                               : "Q210 fallback")
                   << std::endl;
+#else
+        std::cout << "S1 Q30030 ladder: disabled" << std::endl;
 #endif
 #endif
         std::cout << "Configured Loop 2 sieve P: " << Loop2SieveP
                   << std::endl;
 #if MERTENSHURST_LOOP2_SIEVE_P == 2 && MERTENSHURST_Q210_COUPLED
-        std::cout << "Active Loop 2 sieve P: "
-                  << (useOddLoop2 ? 2 : 1) << std::endl;
+        const bool ranOddSieve = useOddLoop2 && 2 * oddLoop2Seam <= u;
+        std::cout << "Active Loop 2 sieve P: " << (ranOddSieve ? "2" : loop01End < u ? "1" : "none") << std::endl;
         std::cout << "Odd-only Loop 2: "
-                  << (useOddLoop2 ? "active" : "full-M fallback")
+                  << (ranOddSieve ? "active" : !useOddLoop2 ? "full-M fallback"
+                      : oddLoop2Seam <= u ? "bridge only" : "empty interval")
                   << std::endl;
         if (useOddLoop2) {
-            std::cout << "  final Loop 0/1 quotient T: " << loop01End
+            std::cout << "  final Loop 0/1 quotient E: " << loop01End
                       << std::endl;
-            std::cout << "  first Loop 2 quotient: " << oddLoop2Seam
+            std::cout << "  first Loop 2 quotient T: " << oddLoop2Seam
                       << std::endl;
             std::cout << "  packed stride: "
                       << SegmentedOddMertensSieveCore::STRIDE << std::endl;
         }
 #else
-        std::cout << "Active Loop 2 sieve P: 1" << std::endl;
+        std::cout << "Active Loop 2 sieve P: " << (loop01End < u ? "1" : "none") << std::endl;
 #endif
         std::cout << std::endl;
         if (t[0] + t[1] + t[2] > 0.0) {
-            std::cout << "--------------- Loop 1 16-bit ---------------" << std::endl;
+            std::cout << "--------------- Loop 0 16-bit ---------------" << std::endl;
             std::cout << "          Sieve: " << t[0] << ", " << (100.0*t[0]/tot) << "%" << std::endl;
             std::cout << "             S1: " << t[2] << ", " << (100.0*t[2]/tot) << "%" << std::endl;
             std::cout << "             S2: " << t[1] << ", " << (100.0*t[1]/tot) << "%" << std::endl;
@@ -3904,12 +3924,12 @@ Int64 MertensComputer::compute(UInt128 n, bool profile, UInt64 segmentCap,
                           << std::endl;
                 std::cout << "      Bridge S1: " << oddBridgeS1Time
                           << std::endl;
-                std::cout << "      Odd sieve: " << oddSieveTime
-                          << std::endl;
-                std::cout << "  Signed odd S1: " << oddS1Time
-                          << std::endl;
-                std::cout << "      Odd setup: " << oddSetupTime
-                          << " (outside phase total)" << std::endl;
+                if (ranOddSieve) {
+                    std::cout << "      Odd sieve: " << oddSieveTime << std::endl;
+                    std::cout << "  Signed odd S1: " << oddS1Time << std::endl;
+                    std::cout << "      Odd setup: " << oddSetupTime
+                              << " (outside phase total)" << std::endl;
+                }
             }
 #endif
         }
@@ -3919,11 +3939,12 @@ Int64 MertensComputer::compute(UInt128 n, bool profile, UInt64 segmentCap,
         std::cout << "             S2: " << (t[1]+t[4]+t[9]) << ", " << (100.0*(t[1]+t[4]+t[9])/tot) << "%" << std::endl;
         if constexpr (UseUnorderedS2) {
             std::cout << "   Unordered S2: " << t[9] << ", "
-                      << (100.0*t[9]/tot) << "%" << std::endl;
+                      << (100.0*t[9]/tot) << "% (included in S2)" << std::endl;
         }
         if constexpr (UseFullRecovery) {
             std::cout << "Back substitution: " << t[8] << ", " << (100.0*t[8]/tot) << "%" << std::endl;
         }
+        std::cout << "    Phase total: " << tot << " seconds" << std::endl;
         std::cout << "---------------------------------------------" << std::endl;
         std::cout << std::endl;
     }

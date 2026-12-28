@@ -4,59 +4,58 @@ Within their documented input domains, every configuration computes the same $M(
 
 | Flag | Default | What it does |
 |---|---|---|
-| `DIVISION_FREE` | 1 on x86, 0 on ARM | Quotient strategy for the hot $S_1$/$S_2$ loops and the sieve. On ARM, hardware division is fast and the direct path wins. On x86 the division-free path (Granlund-Montgomery cache + quotient predictor) wins. Auto-detected; override with `make DIVISION_FREE=0/1`. |
+| `DIVISION_FREE` | 1 on x86, 0 on ARM | Use the quotient cache and predictor for eligible 64-bit quotients. Set `DIVISION_FREE=0` for direct 64-bit division. Wide numerators can use the stepper in either build. |
 | `BUCKET_SIEVE` | 1 | Large-prime bucket scheduler in the sieve. `make BUCKET_SIEVE=0` removes the $u \le 2.05 \times 10^{17}$ scheduler cap, at a large speed cost. The next cap is $2^{60}-2^{32}$ when `DIVISION_FREE=1`, or the roughly $1.8 \times 10^{19}$ encoding/prime limit when it is off. |
-| `SIEVE_BUCKET_NARROW_ENTRY` | 1 | Bucket entry format, passed to the sieve. Narrow (prime-only) is fastest on the ARM record machines; wide may win on x86. Details in the sieve flags doc. |
-| `FUSED_FINALIZE` | 1 | Fold Möbius finalization into the Mertens prefix scan in Loop 2, avoiding a separate pass over the sieve buffer. Becomes `-DSIEVE_FUSED_FINALIZE`. |
-| `S1_OUTER_Q6` | 1 | Exact outer $Q=6$ transform for $S_1$. Set this and `S2_OUTER_Q6` to `0`, or use `make q2`, to build the original all-$Q=2$ reference path. |
-| `S2_OUTER_Q6` | 1 | Exact outer $Q=6$ for $S_2$. It requires `S1_OUTER_Q6=1`. Together with inner Q6 this is the normal `build/mertens` path; `make q2` preserves the all-Q2 oracle as `build/mertens_q2`. |
-| `Q30_COUPLED` | 0 | Complete outer/inner $Q=30$ promotion. Use `make q30-coupled`; the named target fixes the compatible compact unordered stack and emits `build/mertens_q30_coupled`. |
-| `Q210_COUPLED` | 0 | Complete outer/inner $Q=210$ promotion with whole-run fallback to Q30. Use `make q210-coupled`; the named target fixes the complete Q30/Q210 contract and emits `build/mertens_q210_coupled`. |
-| `LOOP2_SIEVE_P` | 1 | Compile-time Loop-2 sieve and default-parameter selector. `1` retains full $M$ with `(nuRatio,u-anchor)=(0.90,0.55@10^16)`, while `2` uses the packed odd-prefix identity with `(0.95,0.70@10^18)`; both u-factors fall by 0.025 per decade with a 0.30 floor. Use the contract-closed `q210-coupled-loop2-p1` and `-p2` targets; a failed runtime Q210 guard in the P2 binary retains the full-$M$ backend with the configured P2 parameters. |
-| `LOOP2_SIEVE_VALIDATE` | 0 | Validate the selected restricted sieve against its direct prefix oracle and every completed row against full-$M$ Loop 2. Enabled by the named validation and sanitizer targets. |
-| `FULL_RECOVERY` | 0 | Recover every square-free partial value by decreasing-index back substitution. Production instead obtains only the requested final value by direct Möbius inversion. The full path is retained as a correctness oracle. Becomes `-DMERTENSHURST_FULL_RECOVERY`; enable it with `make FULL_RECOVERY=1`. |
+| `SIEVE_BUCKET_NARROW_ENTRY` | 1 | Narrow entries (4 bytes) are fastest on the ARM record machines. Wide entries (8 bytes) may win on x86. The packed odd sieve can also store a phase tag in the four-byte entry. See [sieve performance](../sieve/PERFORMANCE.md#entry-layout-narrow-vs-wide). |
+| `FUSED_FINALIZE` | 1 | Fold Möbius finalization into the prefix scan for both the ordinary and odd-only sieves. |
+| `COMMON_SPLIT` | 1 | Use one split point per group. Set to 0 for individual split points. |
+| `Q` | 210 | Outer inclusion-exclusion modulus. With individual splits it defaults to 6. |
+| `FULL_RECOVERY` | 0 | Recover every square-free partial value by decreasing-index back substitution. Production instead obtains only the requested final value by direct Möbius inversion. The full path is retained as a correctness oracle. Requires individual splits. |
+| `S1_LADDER` | 1 for $Q=210$, 0 otherwise | Group eligible $S_1$ rows through 11 and 13 in the first phase. |
+| `LOOP2_SIEVE_P` | 2 for $Q=210$, 1 otherwise | Use the ordinary sieve (1) or the packed odd-only sieve (2) in the second phase. |
 
-`make s2-unordered` builds the opt-in `build/mertens_s2_unordered` profile.
-The target fixes the complete compatible contract rather than exposing partial
-combinations: final-value recovery, both outer-$Q=6$ transforms, coherent split
-ownership, generated period-36 kernels, and the unordered hot-$S_2$ square.
-The ordered-square validation comparator is compile-time disabled in that
-release profile. Incompatible partial combinations are rejected by static
-assertions in `MertensHurst.cpp`.
+## Choosing the reductions
 
-`make q30-coupled` and `make q210-coupled` are likewise contract-closed named
-profiles. Q210 requires the complete Q30 profile beneath it. Its shared guard
-is evaluated before Q210 worklist filtering or table allocation; a failed
-guard retains one coherent Q30 invocation.
+| Split points | `Q` | `FULL_RECOVERY` | `S1_LADDER` | `LOOP2_SIEVE_P` |
+|---|---|---|---|---|
+| Individual | 2 or 6 | 0 or 1 | 0 | 1 |
+| Common | 6 or 30 | 0 | 0 | 1 |
+| Common | 210 | 0 | 0 or 1 | 1 or 2 |
 
-The `q210-coupled` profile enables the exact factor-11/factor-13 $S_1$
-hierarchy in Loops 0 and 1. Its temporary masks and monotone child maps retain
-$O(n/u)$ space and use about 249 MB at $10^{25}$; they are released before
-Loop 2. `make q210-coupled-native` emits the pre-hierarchy baseline.
-`make q210-coupled-validate` enables both the ladder's per-segment native
-comparison and the ordered-square comparator, while
-`make q210-coupled-sanitize` builds that validation profile with
-AddressSanitizer and UndefinedBehaviorSanitizer.
-`make q210-coupled-fallback` forces the Q210-to-Q30 runtime fallback in the
-same validation profile.
+`make Q=2` and `make FULL_RECOVERY=1` select individual splits when
+`COMMON_SPLIT` is omitted. In particular, `make FULL_RECOVERY=1` uses
+$Q=6$. Specify `Q=2 FULL_RECOVERY=1` for the parity reduction with back
+substitution. The individual-split builds use the inner reduction by 2 and 3
+in $S_2$. There is no separate inner modulus flag. Both recovery methods print only the final value.
 
-`make q210-coupled-loop2-p1` and `make q210-coupled-loop2-p2` select the
-full-$M$ and packed-odd Loop-2 implementations at compile time. The P2
-`-validate` target retains both a direct odd-prefix comparison for every
-signed segment visit and a full-$M$ comparison for every completed row; its
-`-sanitize` target runs the same checks under AddressSanitizer and
-UndefinedBehaviorSanitizer. The P2 `-fallback` target forces the Q210 guard
-failure and verifies that the same binary activates P1. The historical
-`q210-coupled-odd-loop2` target and binary names remain aliases of P2 for
-compatibility.
+`make Q=30` selects the ordinary sieve and omits the extra $S_1$ reductions.
+An explicit conflict, such as `make Q=30 S1_LADDER=1`, stops the build.
+At $Q=210$, `S1_LADDER` and `LOOP2_SIEVE_P` can be changed independently.
+Use `-p` to see which reductions were active.
+When comparing sieve times, set `--u-factor` and `--nu-ratio` explicitly
+to keep the same split and sieve bound. The [defaults](README.md#building)
+depend on `LOOP2_SIEVE_P`.
 
-`make q210-coupled-record` builds the production Q210 contract with
-`SIEVE_STRIDE_LOG=7`. This gives the compressed `Int8` Mertens residual a
-worst-case proof for record-scale runs. The ordinary target retains the
-slightly faster stride 8, whose much larger practical range is heuristic.
+All these choices produce `build/mertens`. Two shortcuts leave it in place.
+
+| Command | Equivalent options | Output |
+|---|---|---|
+| `make q2` | `Q=2 COMMON_SPLIT=0`, with optional `FULL_RECOVERY=1` | `build/mertens_q2` |
+| `make p1` | `Q=210 LOOP2_SIEVE_P=1` | `build/mertens_p1` |
+
+## Validation
+
+`make validate` builds `build/mertens_validate` with assertions enabled.
+Common-split builds compare the unordered $S_2$ sum with the ordered sum
+and repeat the computation without zero completion. When enabled, the
+reductions by 11 and 13 are checked against the corresponding separate rows.
+P2 also checks the odd prefix sums and compares the completed rows with P1.
+`make sanitize` adds AddressSanitizer and UndefinedBehaviorSanitizer.
+
+## Sieve parameters
 
 The MertensHurst Makefile names its narrow-entry setting `SIEVE_BUCKET_NARROW_ENTRY`; the standalone sieve Makefile names the corresponding setting `NARROW_ENTRY`. Both produce the compiler define `SIEVE_NARROW_ENTRY`.
 
 Any sieve define can be passed through the hook, e.g. `make EXTRA_CXXFLAGS="-DSIEVE_LP_SIZE=1024"`.
 
-The runtime cap on $u$ is build-aware: it is computed from `SIEVE_LP_SIZE`, the prime/encoding domain, and the division-free quotient domain when enabled. An out-of-range `--u` or `--u-factor` fails fast with a pointer to `INPUT_BOUNDS.md` instead of silently corrupting the sieve.
+The runtime cap on $u$ depends on `SIEVE_LP_SIZE`, the prime and encoding limits, and the division-free quotient limit when enabled. See [INPUT_BOUNDS.md](INPUT_BOUNDS.md) before overriding `--u` or `--u-factor`.

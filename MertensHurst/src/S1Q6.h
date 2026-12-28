@@ -3,8 +3,9 @@
 // ============================================================================
 // S1Q6.h — exact outer-Q=6 S1 transform kernels.
 //
-// The Q=2 kernel remains available as an exact compile-time reference path;
-// recovery still retains the complete all-squarefree partial-value state.
+// The Q=2 kernel remains available as an exact compile-time reference path.
+// Individual splits retain the complete all-squarefree partial-value state
+// for full back substitution. The common split gives the final value only.
 //
 // For y = floor(x/k), ell = floor(y/u), and
 //

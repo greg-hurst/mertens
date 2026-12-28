@@ -19,6 +19,7 @@
 // ============================================================================
 
 #include "types.h"
+#include "S1Bounds.h"
 #include "QuotientCache.h"
 #include "QuotientPredictor.h"
 #include "QuotientStepper.h"
@@ -370,14 +371,16 @@ static inline void apply_S1_updates(
     UInt64* qPrev_odd = nullptr, UInt64* qCur_odd = nullptr,
     UInt64* qPrev_even = nullptr, UInt64* qCur_even = nullptr
 ) {
-    const UInt64 loBase = UInt64(partialArg / (L2 + 1)) + 1;
-    const UInt64 hiBase = UInt64(partialArg / L1);
-
-    // doAll: even outer k — no parity trick, sum over all j in
+    // doAll: unpaired outer k — no parity trick, sum over all j in
     //        [partialArgDivU+1, kappa].
-    // !doAll: odd outer k — parity decomposition splits into odd j
+    // !doAll: pair (k, 2k) — parity decomposition splits into odd j
     //         (subtracted) and even j in [kappa+1, kappa2] (added),
     //         roughly halving the work.
+    UInt64 loBase, hiBase;
+    const UInt64 last = doAll ? kappa : std::max(kappa, kappa2);
+    if (!s1Interval(partialArg, L1, L2, last, loBase, hiBase))
+        return;
+
     if (doAll) {
         const UInt64 lo = std::max(loBase, partialArgDivU + 1);
         const UInt64 hi = std::min(hiBase, kappa);
