@@ -2,17 +2,17 @@
 
 A high-performance segmented sieve of the Mobius function $\mu(k)$ and the Mertens function $M(n) = \sum_{k=1}^{n} \mu(k)$, using SIMD intrinsics (ARM NEON, SSE2, AVX2, AVX-512, SVE2) and OpenMP parallelism.
 
-The Mobius sieve uses the following processing tiers:
+The ordinary Mobius sieve uses the following processing tiers:
 
 1. **Stencil primes** $p \le 11$ use a pre-sieved pattern of period $13860 = \text{lcm}(4, 9, 5, 7, 11)$.
 2. **Small primes** $13 \le p \le 353$ use hardcoded constant-stride loops.
 3. **M1 medium primes** $359 \le p \le 32000$ use constant-prime tables and a four-stream M1 walk.
 4. **Tiled medium primes** above 32000 are sieved directly in wider tiles.
-5. **Large primes** use a circular bucket scheduler; `BUCKET_SIEVE=0` falls back to tiled direct iteration.
+5. **Large primes** use a circular bucket scheduler. `BUCKET_SIEVE=0` falls back to tiled direct iteration.
 
 The exact handoff from tiled medium to large primes depends on the finalization path and its direct-sieve cutoff. See [Performance & technical details](PERFORMANCE.md) for the current defaults.
 
-The Mertens sieve wraps the Mobius sieve and adds a parallel prefix sum to convert $\mu$ values into cumulative $M(x)$ values with a compressed storage scheme: $M(x) = \text{coarse}[x / 256] + \text{residual}[x]$. The stride (256) is controlled by the `SIEVE_STRIDE_LOG` build flag (default 8, i.e. $2^8 = 256$). Smaller values increase coarse array size but reduce residual range; larger values do the opposite. See [Int8 residual overflow](#range-limits) for the tradeoffs.
+The Mertens sieve wraps the Mobius sieve and adds a parallel prefix sum. For a segment beginning at $L$, let $i=x-L$. With the default stride, $M(x) = \text{coarse}[\lfloor i / 256\rfloor] + \text{residual}[i]$. Reducing `SIEVE_STRIDE_LOG` from 8 to 7 doubles the coarse array size and guarantees that the residuals fit in a signed byte. The [odd-only sieves](#odd-only-sieves) store only odd arguments and have a separate residual bound.
 
 ## Platform
 
@@ -25,17 +25,23 @@ Cross-platform. The SIMD finalization step auto-detects the best available instr
 
 ## Building
 
+Run these commands from `sieve/`.
+
 ```
 make                  # build all demos
+make check            # run the two odd-only validation programs
 make BUCKET_SIEVE=0   # build without the large-prime bucket scheduler
+make NARROW_ENTRY=0   # use wide bucket entries
 make clean            # remove build artifacts
 ```
 
-Binaries are placed in `build/`.
+Binaries are placed in `build/`. From the repository root, use `make sieve` and `make check-sieve`. See [Build flags](COMPILE_FLAGS.md) for the available options.
 
 ## API
 
 Both the Mobius and Mertens sieves offer three levels of abstraction, from simplest to most control.
+
+The examples use `UInt64` for the endpoint `N`. Link `SegmentedMobiusSieve.cpp` for the ordinary sieves and `SegmentedOddMobiusSieve.cpp` for the odd-only sieves.
 
 All of the low-level performance work lives in the core classes — they are what `MertensHurst` and the record computations use directly. The extra functions and iterators are convenience wrappers over the cores. They are still fast (the iteration itself measures about 1% over a raw core loop), but for maximum speed use a core class and read results in place through the zero-copy accessors instead of the copy-out methods, which cost a full extra pass over each segment.
 
@@ -69,7 +75,8 @@ auto [nlo, nhi] = sieve.nextSegment();  // bounds the next next() call will siev
 
 while (sieve.next()) {
     // Point lookup
-    Int8 muK = sieve.getMobius(k);  // k in [sieve.lo(), sieve.hi()]
+    UInt64 k = std::min(N, sieve.hi());
+    Int8 muK = sieve.getMobius(k);
 
     // Zero-copy pointer to the segment's values (preferred in hot loops)
     const Int8* mu = sieve.getSegmentData();
@@ -94,10 +101,12 @@ Full manual control. You manage primes, buffers, and segment iteration yourself.
 UInt64 lo = 100, hi = 200000;
 
 SegmentedMobiusSieveCore sieve(hi - lo + 1);
-auto primes = SegmentedMobiusSieveCore::primesUpTo(std::max(360, (Int32)std::sqrt((double)hi)));
+auto primes = SegmentedMobiusSieveCore::primesUpTo(
+    std::max(360u, (UInt32)std::ceil(std::sqrt((double)hi))));
 
 sieve.sieve(lo, hi, primes);
 
+UInt64 k = 120;
 Int8 muK = sieve[k - lo];    // mu(k) for k in [lo, hi]
 ```
 
@@ -135,7 +144,8 @@ SegmentedMertensSieve sieve(10000000);
 auto [nlo, nhi] = sieve.nextSegment();  // bounds the next next() call will sieve
 
 while (sieve.next()) {
-    Int32 m = sieve.getMertens(pos);  // pos in [sieve.lo(), sieve.hi()]
+    UInt64 pos = std::min(N, sieve.hi());
+    Int32 m = sieve.getMertens(pos);
 
     // Zero-copy pointers to the compressed representation:
     // M(pos) = C[i >> STRIDE_LOG] + R[i] with i = pos - sieve.lo()
@@ -164,10 +174,10 @@ Full manual control. You manage primes, buffers, and segment iteration yourself.
 
 UInt64 segSize = 10000000;
 
-UInt32 sqrtN = (UInt32)std::round(std::sqrt((double)N));
-auto primes = SegmentedMobiusSieveCore::primesUpTo(std::max(360, sqrtN));
+UInt32 sqrtN = (UInt32)std::ceil(std::sqrt((double)N));
+auto primes = SegmentedMobiusSieveCore::primesUpTo(std::max(360u, sqrtN));
 
-// Compressed mode (default) — point lookups via getM macro
+// Compressed mode (default) — point lookups via getMertens
 SegmentedMertensSieveCore sieve(segSize);
 UInt64 numIntervals =
     (segSize + SegmentedMertensSieveCore::STRIDE - 1)
@@ -198,6 +208,9 @@ Compressed mode has two sieve methods:
 - `sieve()` — separate residual buffer (preserves $\mu$ data)
 - `sieveInPlace()` — residual aliases the $\mu$ buffer (saves memory)
 
+Both use OpenMP internally. Calls to the same compressed prefix routine
+share temporary arrays, so avoid calling it concurrently from separate threads.
+
 ### Odd-only sieves
 
 `SegmentedOddMobiusSieveCore` and `SegmentedOddMertensSieveCore` are native
@@ -223,8 +236,10 @@ The odd Mertens core computes
 $M_2(x)=\sum_{k\le x,\ k\text{ odd}}\mu(k)$ and explicitly supports the
 constant step across even coordinates: $M_2(2k)=M_2(2k-1)$. Its compressed
 form uses one coarse value per 256 packed odd entries plus one signed byte per
-entry. Each block shifts its coarse base by the local prefix minimum, which
-gives a worst-case proof that every residual fits in `Int8`.
+entry. The coarse base is the minimum prefix sum in the block plus 128,
+which guarantees that every residual fits in `Int8` even at stride 256.
+To obtain the ordinary Mertens function, use
+$M(x)=M_2(x)-M_2(\lfloor x/2\rfloor)$.
 
 ```cpp
 #include "SegmentedOddMertensSieve.h"
@@ -233,12 +248,16 @@ UInt64 span = 10000000;
 SegmentedOddMertensSieve sieve(span);
 
 while (sieve.next()) {
-    Int32 oddM = sieve.getOddMertens(pos);
+    Int32 oddM = sieve.getOddMertens(std::min(N, sieve.hi()));
     const Int32* coarse = sieve.getCoarseData();
     const Int8* residual = sieve.getResidualData();
     if (sieve.hi() >= N) break;
 }
 ```
+
+`OddMertensSieve(N)` returns $M_2(N)$. `OddMertensSieveValues(N)` returns
+the $\lceil N/2\rceil$ values at $1,3,5,\ldots$ in order. Both accept an
+optional segment span in the original coordinates.
 
 The low-level `GET_ODD_MERTENS` macro mirrors `GET_M` for hot point lookups.
 `GET_ODD_MERTENS_IN_RANGE` omits the lower-bound branch when the caller proves
@@ -246,21 +265,34 @@ that the query is at or above the segment's first packed odd value.
 
 ## Demos
 
+Supply positive integers in decimal notation, e.g. `1000000000`.
+The optional `seg` defaults to 13,860,000 integers.
+
 ```
-build/demo_mobius_values <N> [seg]       # MobiusSieveValues(N) — prints mu(1)..mu(20) and M(N)
+build/demo_mobius_values <N> [seg]       # first 20 mu values and, for N > 20, M(N)
 build/demo_mobius_segmented <N> [seg]    # SegmentedMobiusSieve iterator
 build/demo_mobius_core <N> [seg]         # SegmentedMobiusSieveCore manual loop
 build/demo_mertens_value <N>             # MertensSieve(N) — just prints M(N)
 build/demo_mertens_values <N>            # MertensSieveValues(N) — prints M(1)..M(20) and M(N)
 build/demo_mertens_segmented <N> [seg]   # SegmentedMertensSieve iterator
 build/demo_mertens_core <N> [seg]        # SegmentedMertensSieveCore manual loop
-build/demo_odd_mobius_core               # odd-core correctness and benchmark harness
+build/demo_odd_mobius_core [--validate]  # check packed odd mu against the ordinary sieve
+build/demo_odd_mobius_core --benchmark <lo> <length> [segment_span] [repetitions]
+build/demo_odd_mobius_core --all <lo> <length> [segment_span] [repetitions]
 build/demo_odd_mertens_core              # odd-prefix identity/carry validation
 ```
 
+The odd Mobius benchmark compares both sieves over the same interval.
+`--all` runs validation first. For a small trial use
+`build/demo_odd_mobius_core --benchmark 1 1000000 1000000 2`. The default span is
+two billion integers, so specify a smaller span to reduce memory use.
+
+The separate benchmarks are built with `make build/bench_mobius_regimes`
+and `make build/bench_prefix`.
+
 ```
 $ ./build/demo_mobius_values 20
-MobiusSieveValues: N = 20
+MobiusSieveValues: N = 20, segment = 13860000
 mu(1) = 1
 mu(2) = -1
 mu(3) = -1
@@ -283,13 +315,16 @@ M(20) = -3
 
 ## Range limits
 
-With default settings, the effective sieve limit is $2.05 \times 10^{17}$ (bucket scheduler constraint). With `BUCKET_SIEVE=0`, the limit is $2^{60}-2^{32}$ when `DIVISION_FREE=1`, or roughly $1.8 \times 10^{19}$ when direct division is used. See [PERFORMANCE.md](PERFORMANCE.md) for the full analysis of each constraint:
+With default settings, the bucket scheduler limits the sieve endpoint to about $2.05 \times 10^{17}$. With `BUCKET_SIEVE=0` and `DIVISION_FREE=1`, the endpoint must stay below $2^{60}-2^{32}$. The encoding and prime storage limits below apply in either case. See [PERFORMANCE.md](PERFORMANCE.md) for details.
 
 - **Log-prime encoding** — the uniform ceil-log2 scheme is collision-free; the only cap is the 7-bit field overflowing, at $N < 2^{64} \approx 1.8 \times 10^{19}$ (§5)
 - **Bucket scheduler** — `LP_SIZE = 512` limits range to $\sim 2.05 \times 10^{17}$ (§6)
 - **UInt32 primes** — caps sieve endpoint at $\sim 1.8 \times 10^{19}$ (§7)
-- **Division-free quotient cache** — requires the endpoint below $2^{60}-2^{32}$ (§3)
-- **Int8 residual overflow** — default `STRIDE_LOG=8` has a heuristic range near $1.9 \times 10^{25}$; stride 7 has a proof for every range (§8)
+- **Division-free quotient cache** — requires the endpoint below $2^{60}-2^{32}$ (§10)
+- **Ordinary compressed Mertens values** — the bound at stride 256 is heuristic. Stride 128 guarantees that every residual fits (§8).
+- **Odd compressed Mertens values** — the shifted coarse base guarantees that every residual fits at stride 256 (§11).
+
+The byte bounds concern residuals only. The prefix sums and coarse bases must also fit their storage type. The iterators and convenience functions use `Int32`. The cores accept wider arrays.
 
 ## Files
 
@@ -298,11 +333,13 @@ types.h                    Type aliases (Int128, Int64, Int8, etc.)
 simd_defs.h                SIMD platform detection (NEON/SSE/AVX2/AVX-512/SVE2)
 SegmentedMobiusSieve.h     Mobius sieve: core class, iterator, and MobiusSieveValues
 SegmentedMobiusSieve.cpp   Mobius sieve implementation (SIMD finalization, bucket scheduler)
-SegmentedMertensSieve.h    Mertens sieve: core class, iterator, standalone functions, and getM macro
+SegmentedMertensSieve.h    Mertens sieve: core class, iterator, standalone functions, and GET_M macro
 SegmentedOddMobiusSieve.h  Native packed odd-only Mobius sieve core
 SegmentedOddMobiusSieve.cpp Odd-only SIMD finalization and bucket scheduler
 SegmentedOddMertensSieve.h Odd-prefix core, iterator, wrappers, and hot lookup
 stencil_data.h             Precomputed 13860-element stencil array
+QuotientCache.h            Quotients by precomputed multipliers
+build.mk                   Compiler selection and common build rules
 demo/                      Demo programs (one per API tier, for both Mobius and Mertens)
 PERFORMANCE.md             Runtime, memory layout, and range constraint analysis
 ```
