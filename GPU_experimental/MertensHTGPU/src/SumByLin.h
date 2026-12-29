@@ -322,6 +322,9 @@ static inline long flCong64(long n, long rModQ, long q) {
 
 __attribute__((always_inline))
 static inline long sumInter(long* G, Int128 r, Interval128 J, long b, long q) {
+    // The endpoints can exceed the range of long before clipping to the tile.
+    if (J.left < -b) J.left = -b;
+    if (J.right >= b) J.right = b - 1;
     if (J.left > J.right) return 0;
 
     if (q == 1) {
@@ -629,7 +632,6 @@ static inline Int128 sumByLin(
 
     DiophApp appr = diophApp(-x, denn, 2 * b);
 
-    Int128 denmq = appr.q * denm;
     Int128 delnum = -x * appr.q - appr.a * denn;
     long delsign = sgn(delnum);
 

@@ -1,94 +1,86 @@
-CXX      ?= c++
+include options.mk
 
-UNAME_S  := $(shell uname -s)
+include ../sieve/build.mk
 
-# --- Division-free mode: quotient cache + predictor (x86) vs direct division (ARM) ---
-# Override with: make DIVISION_FREE=1  or  make DIVISION_FREE=0
-UNAME_M  := $(shell uname -m)
-ifeq ($(UNAME_M),x86_64)
-    DIVISION_FREE ?= 1
-else
-    DIVISION_FREE ?= 0
-endif
-
-# --- Bucket sieve: large-prime bucket scheduler (default: on) ---
-# Override with: make BUCKET_SIEVE=0
-BUCKET_SIEVE ?= 1
-
-# --- Bucket entry layout: 1 = narrow/prime-only/divide-per-hit (DEFAULT, 4 B),
-# 0 = wide/packed/divide-free (8 B). Narrow wins at scale on many-core ARM;
-# wide may win where the per-hit divide is costlier. See
-# ../sieve/PERFORMANCE.md section 6. Override with: make SIEVE_BUCKET_NARROW_ENTRY=0
 SIEVE_BUCKET_NARROW_ENTRY ?= 1
-
-# --- Fused finalize + Mertens prefix (default: on) ---
-# When 1, Loop 2's in-place sieve skips the in-sieve mu finalization and folds
-# it into the prefix scan (rides free on the scan's DRAM-bound load instead of
-# a separate in-cache pass). Bit-identical M. Override with: make FUSED_FINALIZE=0
 FUSED_FINALIZE ?= 1
 
-# --- Final recovery (default: final value only) ---
-# When 1, recover every square-free partial value by back substitution.
-# The default obtains only M(n) by direct Mobius inversion. Override with:
-# make FULL_RECOVERY=1
-FULL_RECOVERY ?= 0
+# The common-split implementations build on each other. Q=210 still
+# needs Q=30 and Q=6 for inputs that fail the common-split test.
+outer6 = $(if $(filter 2,$(Q)),0,1)
+q30 = $(if $(filter 30 210,$(Q)),1,0)
+q210 = $(if $(filter 210,$(Q)),1,0)
+formula = -DMERTENSHURST_FULL_RECOVERY=$(FULL_RECOVERY) \
+          -DMERTENSHURST_S1_OUTER_Q6=$(outer6) \
+          -DMERTENSHURST_S2_OUTER_Q6=$(outer6) \
+          -DMERTENSHURST_COHERENT_Q6=$(COMMON_SPLIT) \
+          -DMERTENSHURST_COHERENT_PERIOD36=$(COMMON_SPLIT) \
+          -DMERTENSHURST_UNORDERED_S2=$(COMMON_SPLIT) \
+          -DMERTENSHURST_Q6_ZERO_COMPLETION=$(COMMON_SPLIT) \
+          -DMERTENSHURST_Q6_COMPACT_HOT_STATE=$(COMMON_SPLIT) \
+          -DMERTENSHURST_Q30_COUPLED=$(q30) \
+          -DMERTENSHURST_Q210_COUPLED=$(q210) \
+          -DMERTENSHURST_S1_Q30030_LADDER=$(S1_LADDER) \
+          -DMERTENSHURST_LOOP2_SIEVE_P=$(LOOP2_SIEVE_P)
 
-# --- Inclusion-exclusion transform (default: outer Q=6 for S1 and S2) ---
-# `make q2` builds the original all-Q=2 implementation as a reference.
-S1_OUTER_Q6 ?= 1
-S2_OUTER_Q6 ?= 1
+LOCAL_FLAGS = -I../sieve -DUSE_DIVISION_FREE=$(DIVISION_FREE) \
+              -DSIEVE_NARROW_ENTRY=$(SIEVE_BUCKET_NARROW_ENTRY) \
+              -DSIEVE_FUSED_FINALIZE=$(FUSED_FINALIZE) \
+              -DSIEVE_ODD_FUSED_FINALIZE=$(FUSED_FINALIZE) \
+              $(formula) $(checks)
+SOURCES = src/MertensHurst.cpp ../sieve/SegmentedMobiusSieve.cpp src/main.cpp \
+          $(if $(filter 2,$(LOOP2_SIEVE_P)),../sieve/SegmentedOddMobiusSieve.cpp)
+HEADERS := $(wildcard src/*.h ../sieve/*.h)
 
-# --- Base flags (all platforms) ---
-CXXFLAGS := -O3 -std=c++17 \
-            -I../sieve \
-            -flto -fno-exceptions -fno-rtti \
-            -frounding-math -finline-functions \
-            -march=native -mtune=native \
-            -fno-strict-overflow -DNDEBUG \
-            -DUSE_DIVISION_FREE=$(DIVISION_FREE) \
-            -DUSE_BUCKET_SIEVE=$(BUCKET_SIEVE) \
-            -DSIEVE_NARROW_ENTRY=$(SIEVE_BUCKET_NARROW_ENTRY) \
-            -DSIEVE_FUSED_FINALIZE=$(FUSED_FINALIZE) \
-            -DMERTENSHURST_FULL_RECOVERY=$(FULL_RECOVERY) \
-            -DMERTENSHURST_S1_OUTER_Q6=$(S1_OUTER_Q6) \
-            -DMERTENSHURST_S2_OUTER_Q6=$(S2_OUTER_Q6)
+bin := $(BUILDDIR)/mertens
+.PHONY: all q2 p1 validate sanitize check help
+all: $(bin)
+q2: $(bin)_q2
+p1: $(bin)_p1
+validate: $(bin)_validate
+sanitize: $(bin)_sanitize
 
-# Extra defines, e.g. make EXTRA_CXXFLAGS="-DSIEVE_LP_SIZE=1024 -DSIEVE_STRIDE_LOG=7"
-CXXFLAGS += $(EXTRA_CXXFLAGS)
-Q2_CXXFLAGS = $(filter-out -DMERTENSHURST_S1_OUTER_Q6=% \
-                            -DMERTENSHURST_S2_OUTER_Q6=%,$(CXXFLAGS)) \
-              -DMERTENSHURST_S1_OUTER_Q6=0 \
-              -DMERTENSHURST_S2_OUTER_Q6=0
-LDFLAGS  :=
+# Leave the regular binary in place when building a comparison.
+$(bin)_q2: Q = 2
+$(bin)_q2: COMMON_SPLIT = 0
+$(bin)_q2: S1_LADDER = 0
+$(bin)_q2 $(bin)_p1: LOOP2_SIEVE_P = 1
 
-# --- Platform-specific: OpenMP ---
-ifeq ($(UNAME_S),Darwin)
-    BREW_PREFIX := $(shell brew --prefix 2>/dev/null || echo /opt/homebrew)
-    CXXFLAGS += -I$(BREW_PREFIX)/opt/libomp/include -Xpreprocessor -fopenmp
-    LDFLAGS  += -L$(BREW_PREFIX)/opt/libomp/lib -lomp
-else
-    CXXFLAGS += -fopenmp
-    LDFLAGS  += -fopenmp
+diagnostics := $(bin)_validate $(bin)_sanitize
+$(diagnostics): checks = -UNDEBUG \
+    -DMERTENSHURST_VALIDATE_UNORDERED_S2=$(COMMON_SPLIT) \
+    -DMERTENSHURST_VALIDATE_UNORDERED_S2_WIDE=$(COMMON_SPLIT) \
+    -DMERTENSHURST_Q6_ZERO_COMPLETION_VALIDATE=$(COMMON_SPLIT) \
+    -DMERTENSHURST_S1_Q30030_LADDER_VALIDATE=$(S1_LADDER) \
+    -DMERTENSHURST_LOOP2_SIEVE_VALIDATE=$(if $(filter 2,$(LOOP2_SIEVE_P)),1,0)
+$(bin)_sanitize: OPTFLAGS = -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer
+ifdef SANITIZER_CLT
+$(bin)_sanitize: CXX := $(SANITIZER_CLT)/usr/bin/clang++
+$(bin)_sanitize: SDKROOT := $(SANITIZER_CLT)/SDKs/MacOSX.sdk
 endif
 
-SRCDIR   = src
-BUILDDIR = build
-SIEVEDIR = ../sieve
-SRCS     = $(SRCDIR)/MertensHurst.cpp $(SIEVEDIR)/SegmentedMobiusSieve.cpp $(SRCDIR)/main.cpp
+$(bin) $(bin)_q2 $(bin)_p1 $(diagnostics): $(MAKEFILE_LIST) $(HEADERS) $$(SOURCES) $$(changed)
+	$(build)
 
-.PHONY: all q2 clean
+check: $(bin)_validate
+	@set -e; for input in 1e9 1e12; do \
+	    result=$$($(bin)_validate $$input); echo "$$result"; \
+	    case $$input in \
+	        1e9)  echo "$$result" | grep -q '^M(1000000000) = -222 ' ;; \
+	        1e12) echo "$$result" | grep -q '^M(1000000000000) = 62366 ' ;; \
+	    esac; \
+	done
 
-all: $(BUILDDIR)/mertens
-
-q2: $(BUILDDIR)/mertens_q2
-
-$(BUILDDIR)/mertens: $(SRCS) $(wildcard $(SRCDIR)/*.h) $(wildcard $(SIEVEDIR)/*.h)
-	@mkdir -p $(BUILDDIR)
-	$(CXX) $(CXXFLAGS) $(SRCS) -o $@ $(LDFLAGS)
-
-$(BUILDDIR)/mertens_q2: $(SRCS) $(wildcard $(SRCDIR)/*.h) $(wildcard $(SIEVEDIR)/*.h)
-	@mkdir -p $(BUILDDIR)
-	$(CXX) $(Q2_CXXFLAGS) $(SRCS) -o $@ $(LDFLAGS)
-
-clean:
-	rm -rf $(BUILDDIR)
+help:
+	@printf '%s\n' \
+	  'make                                  Q=210, P2 and the 11/13 reductions by default' \
+	  'make Q=30                             common split (Q=6, 30 or 210)' \
+	  'make COMMON_SPLIT=0 Q=6               individual splits (Q=2 or 6)' \
+	  'make Q=2 FULL_RECOVERY=1              back substitution (individual splits only)' \
+	  'make S1_LADDER=0                      omit the 11/13 reductions' \
+	  'make LOOP2_SIEVE_P=1                  use the ordinary sieve in Loop 2' \
+	  'make q2 [FULL_RECOVERY=1]             separate $(bin)_q2' \
+	  'make p1                               separate $(bin)_p1 (Q=210)' \
+	  'make validate | sanitize              build a separate diagnostic executable' \
+	  'make check                            run two small checks with validation enabled' \
+	  'make clean                            remove $(BUILDDIR)/'

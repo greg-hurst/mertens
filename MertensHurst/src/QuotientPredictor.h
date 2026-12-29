@@ -15,9 +15,8 @@
 //   update_quotients()              — stride-1 (every x)
 //   update_quotients_coprime6iter() — stride-2/4 coprime-to-6 iteration
 //
-// 64-bit variants (n is UInt64, used with QuotientCache path):
-//   update_quotients_64()              — stride-1 (every x)
-//   update_quotients_coprime6iter_64() — stride-2/4 coprime-to-6 iteration
+// 64-bit variant (n is UInt64):
+//   update_quotients_64()           — stride-1 (every x)
 //
 // Proved fixed-stride variants (UInt64 or UInt128, either direction):
 //   update_quotients_fixed_stride<Step, DenominatorsDecreasing>()
@@ -207,7 +206,7 @@ static inline void update_quotients_coprime6iter(
 
 // ============================================================================
 // 64-bit variants: same recurrence, but n fits in 64 bits.
-// For the 64-bit path, partial_args < 10^18 < 2^60, so qEst * x fits in
+// For the 64-bit path, partial_args <= 10^18 < 2^60, so qEst * x fits in
 // 64 bits (avoiding expensive 128-bit arithmetic). Verification uses a single
 // 64-bit multiply.
 // ============================================================================
@@ -232,43 +231,6 @@ static inline void update_quotients_64(
         }
     } else {
         --qEst;
-    }
-
-    qPrev = qCur;
-    qCur  = qEst;
-}
-
-template<bool DoubleJump>
-static inline void update_quotients_coprime6iter_64(
-    const UInt64 n,
-    const UInt64 x,
-    UInt64& qCur,
-    UInt64& qPrev,
-    UInt64& qEst
-) {
-    if constexpr (DoubleJump) {
-        qEst = 2*qCur - qPrev;
-
-        qPrev = qCur;
-        qCur  = qEst;
-    }
-
-    qEst = 2*qCur - qPrev;
-
-    UInt64 mul = qEst * x;
-
-    if (__builtin_expect(mul <= n, true)) {
-        if (__builtin_expect(mul + x <= n, false)) {
-            do {
-                ++qEst;
-                mul += x;
-            } while (mul + x <= n);
-        }
-    } else {
-        do {
-            --qEst;
-            mul -= x;
-        } while (mul > n);
     }
 
     qPrev = qCur;

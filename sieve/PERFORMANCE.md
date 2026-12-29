@@ -10,23 +10,21 @@ Sieving $\mu(k)$ over $[1, N]$ requires visiting each integer once per prime fac
 
 $$T(N) = O\!\left(\sum_{p \le \sqrt{N}} \frac{N}{p}\right) = O(N \log \log N)$$
 
-by Mertens' second theorem. The Mertens prefix sum adds a linear pass, so the overall standalone complexity is $O(N \log \log N)$ time and $O(B)$ space, where $B$ is the segment size.
+by Mertens' second theorem. The Mertens prefix sum adds a linear pass. In addition to the $O(B)$ segment buffers, the sieve stores the primes through $\sqrt N$ and per-worker buckets. Rebuilding the scheduler for each segment adds the setup cost discussed in §6.
 
 ### As a subroutine in MertensHurst
 
-When used inside the $O(n^{2/3})$ MertensHurst algorithm, the sieve range is $[1, u]$ where
+The default P2 build uses the ordinary sieve for the first phase and the bridge, then sieves odd integers through $u$. The target endpoint is
 
-$$u = \left\lceil \texttt{fac} \cdot \left(\frac{n}{\ln \ln n}\right)^{\!2/3} \right\rceil, \qquad \texttt{fac} = \text{clamp}\!\left(1.95 - 0.05 \log_{10} n,\ 0.75,\ 1.10\right).$$
+$$u = \left\lceil f(n) \left(\frac{n}{\ln \ln n}\right)^{\!2/3} \right\rceil, \qquad f(n) = \operatorname{clamp}\!\left(0.70 - 0.025(\log_{10} n - 18),\ 0.30,\ 0.70\right).$$
 
-The factor $\texttt{fac}$ is $1.10$ for $n \le 10^{17}$ and decreases linearly in $\log_{10} n$ to $0.75$ at $n = 10^{24}$ and above, balancing sieve cost $O(u \log \log u)$ against the $S_1$/$S_2$ summation cost $O(n / \sqrt{u})$. The $\ln \ln n$ term in the denominator reflects that sieving becomes relatively cheaper at larger $n$ because each prime eliminates a $1/p$ fraction of positions, and the sum $\sum 1/p$ grows only as $\log \log n$.
+Thus $f(10^{26})=0.50$. P1 uses the ordinary sieve throughout, with $f(n)=\operatorname{clamp}(0.55-0.025(\log_{10}n-16),0.30,0.55)$. These choices balance the sieve cost $O(u\log\log u)$ against the summation cost $O(n/\sqrt{u})$. See the [input bounds](../MertensHurst/INPUT_BOUNDS.md) for the rounding convention and limits.
 
 The sieve's contribution to total MertensHurst runtime is therefore $O\!\left((n / \ln \ln n)^{2/3} \cdot \log \log n\right) = O\!\left(n^{2/3} (\log \log n)^{1/3}\right)$.
 
 ### Empirical throughput
 
-The following historical timings are from Table 5 of the paper and describe the `v1.0` implementation on an Apple M3 Ultra with `BUCKET_SIEVE=1` and OpenMP enabled. They are retained for comparison and are not current-branch benchmarks.
-
-Cumulative standalone times through the listed endpoint (Table 5 of the paper; segment sizes as listed there):
+These cumulative times for the ordinary standalone sieve are from Table 5 of [arXiv:2607.07566v1](https://arxiv.org/abs/2607.07566v1). They describe `v1.0` on an Apple M3 Ultra with `BUCKET_SIEVE=1` and OpenMP enabled.
 
 | $N$ | $\mu$ sieve | $\mu + M$ sieve |
 |-----|-------------|---------------|
@@ -35,10 +33,9 @@ Cumulative standalone times through the listed endpoint (Table 5 of the paper; s
 | $10^{13}$ | 433.7 s | 469.3 s |
 | $10^{16}$ | 7.00 d | 7.39 d |
 
-Current-branch cumulative timings at the larger endpoints, using
-400-billion-value segments, are:
+The following comparison uses the same machine and segments of $4\times10^{11}$ integers. All times are cumulative for the ordinary sieve. The packed odd sieve is timed separately in §11.
 
-| $N$ | `v1.0` $\mu$ sieve | Current $\mu$ sieve | Speedup | `v1.0` $\mu + M$ sieve | Current $\mu + M$ sieve | Speedup |
+| $N$ | `v1.0` $\mu$ sieve | Revised $\mu$ sieve | Speedup | `v1.0` $\mu + M$ sieve | Revised $\mu + M$ sieve | Speedup |
 |-----:|--------------------:|---------------------:|--------:|------------------------:|-------------------------:|--------:|
 | $10^{14}$ | 1.38 h | 1.0834 h | **1.274x** | 1.48 h | 1.1621 h | **1.274x** |
 | $10^{15}$ | 15.34 h | 12.2748 h | **1.250x** | 16.27 h | 13.0278 h | **1.249x** |
@@ -46,7 +43,7 @@ Current-branch cumulative timings at the larger endpoints, using
 
 The Mertens sieve costs slightly more than the Mobius sieve alone, since it adds the segmented prefix sum into the compressed representation.
 
-Throughput scales linearly with $N$. The constant factor depends on the segment size (larger segments amortize prime-list setup, with diminishing returns past $\sim 10^7$), whether the bucket scheduler is enabled (faster when large primes are present), whether division-free mode is active (beneficial on x86, not used on ARM where hardware division is fast), and the SIMD backend.
+Throughput depends on segment size, sieve height, the bucket scheduler, quotient arithmetic and the SIMD backend.
 
 ---
 
@@ -64,30 +61,30 @@ The `SegmentedMobiusSieveCore` maintains three buffers:
 
 where $B$ is the user-specified segment size and $M_1 = 8P = 110{,}880$.
 
-When the bucket scheduler is enabled, each OpenMP thread maintains its own array of `LP_SIZE = 512` bucket vectors. In the default narrow format (`SIEVE_NARROW_ENTRY=1`) each entry is a 4-byte prime and the hit offset is recomputed per hit; the wide format packs (offset, $p \bmod M_2$, $p / M_2$, log weight) into 8 bytes and is divide-free per hit (see §6). The total bucket memory depends on how many large primes land in each sub-segment, but is typically small relative to the sieve buffer.
+With buckets enabled, each worker has a circular buffer of 512 slots. Wide entries may subdivide a slot into offset bands. Narrow entries use temporary bands when processing the current hits (see §6).
 
 ### Mertens compressed storage
 
-In `Compressed` mode (the default), $M(x)$ is stored as
+In ordinary `Compressed` mode, let $L$ be the first integer in the segment and $i=x-L$. With the default stride,
 
-$$M(x) = \texttt{coarse}[x \gg 8] + \texttt{residual}[x],$$
+$$M(x) = \texttt{coarse}[i \gg 8] + \texttt{residual}[i].$$
 
-where the coarse array stores a full Mertens value once every $H = 256$ positions, and the residual array stores the signed byte offset from the nearest coarse sample. A lookup of $M(x)$ therefore requires one access into the coarse array and one byte access into the residual array.
+The coarse value is $M$ at the first position of the block. The following sizes apply to an `Int32` coarse array.
 
 | Array | Type | Size per segment | Purpose |
 |-------|------|-----------------|---------|
-| `coarse` | `Int64[]` | $\lceil B / 256 \rceil \times 8$ bytes | $M$ at every 256th position |
-| `residual` | `Int8[]` | $B$ bytes | Signed offset from nearest coarse sample |
+| `coarse` | `Int32[]` | $\lceil B / 256 \rceil \times 4$ bytes | $M$ at the start of each block |
+| `residual` | `Int8[]` | $B$ bytes | Signed offset from the block’s first sample |
 
-The purpose of this representation is to trade a slightly more complicated lookup for a substantially smaller working set and less memory traffic. If every sieved value of $M$ were stored as a 32-bit integer, the storage cost would be four bytes per entry. With stride $H = 256$, the coarse array contributes slightly more than one byte per $H$ entries and the residual array contributes one byte per entry, for a total of about one quarter of the 32-bit baseline. Relative to a 64-bit baseline, the reduction is about a factor of eight. A lookup now requires one access into the coarse array and one byte access into the residual array. In the MertensHurst algorithm, `getM` is called billions of times in the $S_1$ inner loop, so the compressed layout's cache footprint matters more than the extra addition.
+If every sieved value of $M$ were stored as a 32-bit integer, the storage cost would be four bytes per entry. With stride $H = 256$, the coarse array contributes four bytes per interval and the residual array contributes one byte per entry, for a total of about one quarter of the 32-bit baseline. Relative to a 64-bit baseline, the reduction is about a factor of eight. A lookup now requires one access into the coarse array and one byte access into the residual array. In the MertensHurst algorithm, `GET_M` is called billions of times in the $S_1$ inner loop, so the compressed layout's cache footprint matters more than the extra addition.
 
 In `Direct` mode, $M(x)$ is stored as a flat `Int32[]` array ($4B$ bytes). This is appropriate when the consumer reads all values sequentially rather than performing random-access lookups.
 
-For a $10^9$-element segment, the compressed mode uses approximately 1.03 GB (31 MB coarse + 1 GB residual) compared to 4 GB in direct mode.
+For a $10^9$-element segment, the stored representation uses approximately 1.016 GB (15.6 MB coarse + 1 GB residual) compared to 4 GB in direct mode. Prefix construction also retains temporary interval-sum and leading-value arrays of the same interval count.
 
 ### In-place sieving
 
-`sieveInPlace()` aliases the residual array onto the $\mu$ buffer, eliminating one $B$-byte allocation. This is used in MertensHurst's Loop 2, where the $\mu$ values are not needed after the prefix sum, saving approximately 12 GB at large $n$.
+`sieveInPlace()` aliases the residual array onto the $\mu$ buffer, eliminating one $B$-byte allocation. This is used in MertensHurst's Loop 2, where the $\mu$ values are not needed after the prefix sum, saving exactly one segment buffer.
 
 ---
 
@@ -142,17 +139,17 @@ So there is **no collision bound** in the sense of the earlier floor/`numbits` s
 
 ### Capacity
 
-The bucket scheduler uses `LP_SIZE = 512` buckets with sub-segment length $M_2 = 887{,}040$. The largest schedulable prime is $(\texttt{LP\_SIZE} - 1) \times M_2$, since $\sqrt{u}$ is the largest prime that can appear in the segmented sieve. In the record implementation these constants were `LP_SIZE` $= 512$ and $M_2 = 887{,}040$; changing the sub-segment size or scheduler capacity changes the supported range accordingly.
+With 512 slots, a prime can advance at most 511 sub-segments without wrapping back into the current slot. For $M_2 = 887{,}040$ the following sufficient condition covers every prime through $\sqrt N$.
 
 $$\sqrt{N} \le 511 \times 887{,}040 = 453{,}277{,}440 \implies N \le 205{,}460{,}437{,}612{,}953{,}600 \approx 2.05 \times 10^{17}$$
 
 For larger ranges, build with `-DSIEVE_LP_SIZE=1024`, which raises the limit to $(1023 \times 887{,}040)^2 \approx 8.23 \times 10^{17}$ (still below the encoding overflow cap of §5). Alternatively, building with `BUCKET_SIEVE=0` disables the scheduler entirely; all primes use direct iteration, which removes this constraint but is slower.
 
-When the sieve is used inside MertensHurst with the default $u(n)$ formula (`fac` $= 0.75$ at scale), this supports inputs to roughly $n = 5.9 \times 10^{26}$ (the figure quoted in the paper), comfortably above the tested $10^{25}$.
+Extrapolating the P2 formula in §1 gives $n\approx1.182\times10^{27}$ at the default reach. The current $10^{26}$ input cap and the 32-bit outer index limit both come first.
 
 ### Setup cost
 
-The bucket scheduler removes the main large-prime slowdown by carrying each large prime from one hit to the next within a sieve segment. It is nevertheless rebuilt for each segment. During construction, each thread scans the large-prime list up to roughly $\sqrt{u}$ to find the first hit in its thread-local subinterval. Thus there is a per-segment setup term of size roughly
+The bucket scheduler removes the main large-prime slowdown by carrying each large prime from one hit to the next within a sieve segment. It is nevertheless rebuilt for each segment. The default ARM path scans the large primes independently for each worker's interval. The ordinary sieve can also route the first hits in a single pass (see `LP_ROUTE_THRESHOLD`). The number of primes to consider per scan is on the order of
 
 $$\pi(\sqrt{u}) \sim \frac{\sqrt{u}}{\log \sqrt{u}}.$$
 
@@ -162,7 +159,7 @@ A possible future optimization would be to carry some bucket state across segmen
 
 ### Entry layout: narrow vs wide
 
-The bucket entry layout is build-selectable (`NARROW_ENTRY`, default 1). The
+The ordinary bucket entry layout is build-selectable (`NARROW_ENTRY`, default 1). The
 narrow entry is just the prime (4 B): the hit offset is recomputed each
 sub-segment by one divide and the log weight by CLZ. The wide entry (8 B)
 packs offset, $p \bmod M_2$, $p / M_2$, and the log weight, so forwarding is a
@@ -184,11 +181,11 @@ trusting the ARM-tuned default.
 
 ## 7. UInt32 prime storage
 
-Primes are stored as `UInt32`, which caps them at $\sim 4.29 \times 10^9$. Since the largest prime sieved is $\sqrt{N}$, this limits the sieve endpoint to $N < (2^{32} - 1)^2 \approx 1.8 \times 10^{19}$. This is well above the bucket scheduler bound ($2.05 \times 10^{17}$), and with the ceil encoding of §5 there is no separate collision cap below $2^{64}$, so it is never the binding constraint in practice.
+A `UInt32` can hold primes through $2^{32}-1$, giving the sufficient endpoint bound $N\le(2^{32}-1)^2$. The default scheduler bound is much smaller. Storage width alone does not guarantee that expressions for the next hit fit. For instance, the odd sieve forms $p^2q$ for the next odd cofactor $q$, which can exceed the endpoint. Such products must be checked before extending the sieve toward $2^{64}$.
 
 ---
 
-## 8. Int8 residual overflow (compressed Mertens only)
+## 8. Int8 residual overflow (ordinary compressed Mertens only)
 
 The compressed Mertens representation stores residuals as `Int8` over intervals of length $H = 2^{\texttt{STRIDE\_LOG}}$ (default $H = 256$). If the prefix sum of $\mu$ within any interval exceeds $[-128, 127]$, this overflows silently.
 
@@ -196,9 +193,9 @@ A heuristic from Ng, ["The distribution of the summatory function of the Mobius 
 
 $$\max |M(x+H) - M(x)| \sim \sqrt{\frac{12H}{\pi^2}\cdot\log\!\left(\frac{X}{H}\right)}$$
 
-Setting this equal to 128 gives expected overflow at:
+Setting this equal to 128 gives the following heuristic scales.
 
-| `STRIDE_LOG` | $H$  | Max sieve range       |
+| `STRIDE_LOG` | $H$  | Estimated scale       |
 |--------------|------|-----------------------|
 | 7            | 128  | $\infty$ (see below)  |
 | 8            | 256  | $1.9 \times 10^{25}$  |
@@ -207,13 +204,13 @@ Setting this equal to 128 gives expected overflow at:
 
 At `STRIDE_LOG = 7` ($H = 128$), overflow is mathematically impossible: every interval of 128 consecutive integers contains at least $\lfloor 128/4 \rfloor = 32$ multiples of 4, which are non-squarefree ($\mu = 0$). At most 96 values can be non-zero, so the prefix sum is bounded by $|\text{residual}| \le 96 < 128$.
 
-For smaller inputs, `STRIDE_LOG` can be raised to 9 or 10 (`-DSIEVE_STRIDE_LOG=9`) to shrink the coarse array and improve cache friendliness. For large inputs, `STRIDE_LOG = 8` (the default) is safe well beyond any practical sieve range.
+For smaller inputs, `STRIDE_LOG` can be raised to 9 or 10 (`-DSIEVE_STRIDE_LOG=9`) to shrink the coarse array and improve cache friendliness. For large inputs, `STRIDE_LOG = 8` (the default) has a very large heuristic margin but no worst-case proof; `STRIDE_LOG = 7` is the rigorous configuration.
 
 ---
 
 ## 9. SIMD finalization
 
-After the three sieve phases, each position holds a packed `Int8` (`0x80 | S` if squarefree, else 0). Finalization decodes each byte to $\mu \in \{-1,0,1\}$:
+After the three sieve phases, each position holds a packed `Int8` (`0x80 | S` if squarefree, otherwise a byte with bit 7 clear). Finalization decodes each byte to $\mu \in \{-1,0,1\}$:
 
 - not squarefree (bit 7 clear / byte $\ge 0$) $\Rightarrow \mu = 0$;
 - $N \le 2$ (only the first segment) is hardcoded: $\mu(1)=1,\ \mu(2)=-1$ (the $S$-vs-floor test would otherwise misread these);
@@ -225,7 +222,7 @@ The threshold $\lfloor \log_2 N \rfloor$ is constant between consecutive powers 
 
 ---
 
-## 10. Division-free mode (x86 only)
+## 10. Division-free mode
 
 Integer division is relatively cheap on the tested Apple Silicon machines, but on many x86 machines it is more important to avoid divisions or reuse auxiliary data. The `DIVISION_FREE` build flag (default on for x86, off for ARM) enables the `QuotientCache`, which precomputes multiplier data for a range of denominators, replacing a quotient by a 128-bit multiply and shifts using the invariant-division method of Granlund and Montgomery.
 
@@ -233,7 +230,29 @@ For a divisor $d$, the cache precomputes a multiplier $m$ and shift $s$ such tha
 
 $$\lfloor n / d \rfloor = \lfloor (n + \lfloor m \cdot n \cdot 2^{-60} \rfloor) \cdot 2^{-s} \rfloor$$
 
-Two cache variants are used: `QuotientCache` for a contiguous divisor range $[1, B]$, used in $S_1$/$S_2$ summation, and `SieveQuotientCache`, indexed by prime, used in the Mobius sieve for computing $\lceil \text{lo} / p \rceil$. The choice between direct division, the Quotient Predictor, and the Quotient Cache changes performance but not correctness.
+Two cache variants are used: `QuotientCache` for a contiguous divisor range $[1, B]$, used in $S_1$/$S_2$ summation, and `SieveQuotientCache`, indexed by prime, used in the Mobius sieve for computing $\lceil \text{lo} / p \rceil$. With `DIVISION_FREE=1`, both sieves require the endpoint below $2^{60}-2^{32}$ to leave room for the addition of $p-1$. Narrow bucket entries still require a division to recover a hit offset.
+
+---
+
+## 11. Native packed odd sieve
+
+`SegmentedOddMobiusSieveCore` stores and visits only odd arguments in original
+intervals. Successive odd multiples of $p$ are $2p$ integers apart, so the sieve advances $p$ positions in the packed array. A span of $B$ integers needs at most $\lceil B/2\rceil$ bytes for the primary array. The stencil has period 3,465 packed slots, and each sub-segment holds 887,040 slots by default.
+
+The narrow scheduler can store a phase tag alongside the prime to skip hits at multiples of 9. Each worker uses plain entries if the prime needs more than 29 bits or a double jump exceeds the ring's reach. The default ring uses the smallest power of two that accommodates the required jumps.
+
+The following measurements compare the ordinary and packed odd Mobius sieves on the 32-thread M3 Ultra. Each time is the minimum of four alternating runs.
+
+| Inclusive interval | Original span | Full sieve | Packed odd sieve | Speedup |
+|---|---:|---:|---:|---:|
+| $[10^{12},10^{12}+2\times10^8-1]$ | $2\times10^8$ | 0.007585 s | 0.003949 s | 1.921x |
+| $[4\times10^{16},4\times10^{16}+2\times10^9-1]$ | $2\times10^9$ | 0.179843 s | 0.115584 s | 1.556x |
+
+The corresponding odd-sieve throughputs were 50.65 and 17.30 billion original
+coordinates per second. Prime generation, construction, and checksum traversal
+were outside the timer; full and packed checksums agreed on every repetition.
+
+The odd Mertens sieve uses a fixed stride of 256 packed entries. In each block let $m$ be the minimum of the stored prefix sums. The coarse base is $m+128$. Since there are at most 255 transitions of magnitude at most one, the residuals lie in $[-128,127]$.
 
 ---
 
@@ -246,6 +265,7 @@ The binding constraint depends on configuration:
 | Log-encoding byte overflow | $\sim 1.8 \times 10^{19}$ ($N < 2^{64}$) | Fundamental encoding limit (ceil scheme, §5) |
 | Bucket scheduler (`LP_SIZE=512`) | $2.05 \times 10^{17}$ | `BUCKET_SIEVE=1` (default) |
 | UInt32 primes | $1.8 \times 10^{19}$ | `BUCKET_SIEVE=0` (co-binding with the encoding) |
-| Int8 residual (`STRIDE_LOG=8`) | $1.9 \times 10^{25}$ | Compressed Mertens only |
+| Division-free quotient cache | $N < 2^{60}-2^{32}$ | `DIVISION_FREE=1` |
+| Ordinary Int8 residual (stride 256) | $1.9 \times 10^{25}$ (heuristic) | Ordinary compressed Mertens only |
 
-With default settings, the bucket scheduler is the most restrictive at $2.05 \times 10^{17}$. Building with `BUCKET_SIEVE=0` raises the effective limit to $\sim 1.8 \times 10^{19}$ (the encoding and UInt32 prime caps, which coincide in order of magnitude). The uniform ceil-log2 encoding (§5) is collision-free, so unlike the earlier mixed floor/`numbits` scheme there is no $1.157 \times 10^{18}$ cap.
+The bucket scheduler gives the smallest default endpoint bound. Disabling it removes that constraint. The quotient bound, storage limits and intermediate arithmetic still apply. In particular, an `Int32` prefix sum or coarse base must fit in 32 signed bits even when its residual fits in a byte.

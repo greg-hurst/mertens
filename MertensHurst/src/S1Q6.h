@@ -3,8 +3,9 @@
 // ============================================================================
 // S1Q6.h — exact outer-Q=6 S1 transform kernels.
 //
-// The Q=2 kernel remains available as an exact compile-time reference path;
-// recovery still retains the complete all-squarefree partial-value state.
+// The Q=2 kernel remains available as an exact compile-time reference path.
+// Individual splits retain the complete all-squarefree partial-value state
+// for full back substitution. The common split gives the final value only.
 //
 // For y = floor(x/k), ell = floor(y/u), and
 //
@@ -25,6 +26,7 @@
 #include "S1.h"
 
 #include <algorithm>
+#include <cmath>
 #include <type_traits>
 #include <vector>
 
@@ -300,7 +302,9 @@ static inline Accumulator<TArg> sumClippedStream(
         if constexpr (std::is_same_v<TArg, UInt128>) {
             UInt64 qPrev = 0;
             UInt64 qCur = 0;
-            return update_S1_128<parity>(y, L1, lo, hi, M, R, qPrev, qCur);
+            return update_S1_128<parity, S1QuotientPolicy::Legacy>(
+                y, L1, lo, hi, M, R, qPrev, qCur
+            );
         } else {
             return update_S1<parity>(y, L1, lo, hi, M, R, qCache, dCAP);
         }
@@ -318,6 +322,28 @@ static inline S1OuterQ6Mode classifyS1OuterQ6(UInt64 k, UInt64 N) {
     return S1OuterQ6Mode::Single;
 }
 
+static inline UInt64 coherentS1BoundaryFactor(
+    S1OuterQ6Mode mode,
+    UInt64 commonKappa
+) {
+    switch (mode) {
+        case S1OuterQ6Mode::Full6:
+            return commonKappa
+                 - commonKappa / 2
+                 - commonKappa / 3
+                 + commonKappa / 6;
+        case S1OuterQ6Mode::Minus2Minus3:
+            return commonKappa
+                 - commonKappa / 2
+                 - commonKappa / 3;
+        case S1OuterQ6Mode::Minus2:
+            return commonKappa - commonKappa / 2;
+        case S1OuterQ6Mode::Single:
+            return commonKappa;
+    }
+    return 0;
+}
+
 // hash2 maps compact square-free indices back to their original k. The result
 // contains only k coprime to 6, eliminating repeated hot-loop residue checks.
 static inline std::vector<S1Q6WorkItem> buildS1Q6Worklist(
@@ -325,8 +351,21 @@ static inline std::vector<S1Q6WorkItem> buildS1Q6Worklist(
     UInt32 compactCount,
     UInt64 N
 ) {
+    UInt64 root = static_cast<UInt64>(std::sqrt(static_cast<long double>(N)));
+    while (root != 0 && root > N / root) --root;
+    while (root + 1 <= N / (root + 1)) ++root;
+
+    // The coprime-to-6 square-free count differs from half the total by
+    // less than 2*sqrt(N)+3. This bound avoids a second full hash2 pass and
+    // prevents vector growth when the historical compactCount/2 estimate
+    // lands just below the exact count.
+    const std::size_t reserveCount = std::min(
+        std::size_t(compactCount),
+        std::size_t(compactCount) / 2 + std::size_t(2) * std::size_t(root) + 5
+    );
+
     std::vector<S1Q6WorkItem> work;
-    work.reserve(compactCount / 2 + 1);
+    work.reserve(reserveCount);
     for (UInt32 index = 1; index <= compactCount; ++index) {
         const UInt32 k = hash2[index];
         if (k == 0 || k > N) break;
@@ -335,6 +374,71 @@ static inline std::vector<S1Q6WorkItem> buildS1Q6Worklist(
             work.push_back(S1Q6WorkItem{index, classifyS1OuterQ6(k, N)});
     }
     return work;
+}
+
+template<typename TArg, typename MIntT>
+static inline S1Q6Detail::Accumulator<TArg> evaluateCoherentS1OuterQ6(
+    S1OuterQ6Mode mode,
+    const TArg& y,
+    UInt64 lowerExclusive,
+    UInt64 commonKappa,
+    UInt64 L1,
+    UInt64 L2,
+    const MIntT* __restrict M,
+    const Int8* __restrict R,
+    const QuotientCache& qCache,
+    UInt64 dCAP
+) {
+    using namespace S1Q6Detail;
+
+    if (lowerExclusive == ~UInt64(0)) return 0;
+    const UInt64 lo = lowerExclusive + 1;
+
+    switch (mode) {
+        case S1OuterQ6Mode::Full6:
+            return sumClippedStream<MASK_COPRIME6>(
+                y, L1, L2, lo, commonKappa, M, R, qCache, dCAP
+            );
+        case S1OuterQ6Mode::Minus2Minus3:
+            return sumClippedStream<MASK_COPRIME6>(
+                y, L1, L2, lo, commonKappa, M, R, qCache, dCAP
+            ) - sumClippedStream<MASK_R0>(
+                y, L1, L2, lo, commonKappa, M, R, qCache, dCAP
+            );
+        case S1OuterQ6Mode::Minus2:
+            return sumClippedStream<MASK_ODD>(
+                y, L1, L2, lo, commonKappa, M, R, qCache, dCAP
+            );
+        case S1OuterQ6Mode::Single:
+            return sumClippedStream<MASK_ALL>(
+                y, L1, L2, lo, commonKappa, M, R, qCache, dCAP
+            );
+    }
+    return 0;
+}
+
+// A completed outer group always has the full {1,2,3,6} divisor set. With a
+// common split, its S1 coefficients are therefore just the two residue
+// classes coprime to 6 over one shared interval.
+template<typename TArg, typename MIntT>
+static inline S1Q6Detail::Accumulator<TArg> evaluateCompletedS1OuterQ6(
+    const TArg& y,
+    UInt64 lowerExclusive,
+    UInt64 commonKappa,
+    UInt64 L1,
+    UInt64 L2,
+    const MIntT* __restrict M,
+    const Int8* __restrict R,
+    const QuotientCache& qCache,
+    UInt64 dCAP
+) {
+    using namespace S1Q6Detail;
+
+    if (lowerExclusive == ~UInt64(0)) return 0;
+    return sumClippedStream<MASK_COPRIME6>(
+        y, L1, L2, lowerExclusive + 1, commonKappa,
+        M, R, qCache, dCAP
+    );
 }
 
 template<typename TArg, typename MIntT>

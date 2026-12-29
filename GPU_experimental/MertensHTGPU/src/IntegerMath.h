@@ -97,8 +97,9 @@ static inline void divfcPos(Int128 a, Int128 b, Int128& fl, Int128& cl) {
 // Integer square root for long inputs.
 static inline long isqrtLong(long n) {
     long s = (long)sqrtl((double)n);
-    while (s > 0 && s * s > n) s--;
-    while ((s + 1) * (s + 1) <= n) s++;
+    // The next square can exceed LONG_MAX even when n fits in long.
+    while (s > 0 && UInt64(s) * s > UInt64(n)) s--;
+    while (UInt64(s + 1) * (s + 1) <= UInt64(n)) s++;
     return s;
 }
 

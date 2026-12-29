@@ -18,6 +18,7 @@
 // ============================================================================
 
 #include "types.h"
+#include "../../../MertensHurst/src/S1Bounds.h"
 #include "QuotientCache.h"
 #include "QuotientPredictor.h"
 #include "SegmentedMertensSieve.h"
@@ -268,8 +269,10 @@ static inline void apply_S1_updates(
     UInt64* qPrev_odd = nullptr, UInt64* qCur_odd = nullptr,
     UInt64* qPrev_even = nullptr, UInt64* qCur_even = nullptr
 ) {
-    const UInt64 loBase = UInt64(partialArg / (L2 + 1)) + 1;
-    const UInt64 hiBase = UInt64(partialArg / L1);
+    UInt64 loBase, hiBase;
+    const UInt64 last = doAll ? kappa : std::max(kappa, kappa2);
+    if (!s1Interval(partialArg, L1, L2, last, loBase, hiBase))
+        return;
 
     // doAll: even outer k — no parity trick, sum over all j in
     //        [partialArgDivU+1, kappa].

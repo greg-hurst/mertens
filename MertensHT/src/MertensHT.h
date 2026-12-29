@@ -8,7 +8,7 @@
 // enabled by guarded 256-bit fallbacks (see the paper, Section 10).
 //
 // Internally decomposes M(x) = 2*BruteM(u) - LargeNonFree(x,v,u) - LargeFree(x,v):
-//   1. BruteM: direct sieve of mu over [1, u] where u = floor(sqrt(x))
+//   1. BruteM: compute M(u) by direct sieve or MertensHurst, where u = floor(sqrt(x))
 //   2. LargeFree: double sums over squarefree pairs via Diophantine approximation
 //   3. LargeNonFree: factorized partial sums via SArr with quotient prediction
 //

@@ -2,6 +2,7 @@
 #include "IntegerMath.h"
 #include "Factorization.h"
 #include "SumByLin.h"
+#include "../../../MertensHT/src/HTArithmetic.h"
 #include "SegmentedMertensSieve.h"
 #include "MertensHurst.h"
 
@@ -105,7 +106,7 @@ static Int128 doubleSum(
             if (nhigh > n1) nhigh = n1;
             Int128 ncirc = (nlow + nhigh) / 2;
             Int128 ndelt = (nhigh - nlow) / 2;
-            S += sumByLin<EnableWide>(mux + mcirc - m0, muy + ncirc - n0,
+            S += sumByLin<EnableWide>(mux + (mcirc - m0), muy + (ncirc - n0),
                                       x, mcirc, ncirc, mdelt, ndelt);
         }
     }
@@ -176,9 +177,7 @@ static Int128 ddSum(
             return e ? ((Int128)1 << atoi(e)) : ((Int128)1 << 60);
         }();
         long nnz = (long)nzN.size();
-        long mGpuLo = (long)(x / kGpuDivCap) + 1;            // first m with x/m < cap
-        if (mGpuLo < lA)  mGpuLo = lA;
-        if (mGpuLo > lAp) mGpuLo = lAp;
+        const long mGpuLo = (long)std::clamp(x / kGpuDivCap + 1, A, Ap);
 
         // Small-m tail (x/m >= cap): CPU's existing per-m 64/128-bit brute.
         if (mGpuLo > lA)
@@ -281,47 +280,12 @@ static Int128 ddSumSerial(
 // LargeFree — Loop 1: double sums over squarefree pairs
 // ============================================================================
 
-struct LFWorkItem {
-    Int128 A, Ap, B, Bp, Delta;
-    int flag;
-    long a, b;
-    long multiplier;  // 1 if A==B, 2 otherwise
-};
-
 template <bool EnableWide>
 static Int128 largeFreeImpl(Int128 x, Int128 v, bool profile, long C, long D) {
     timeval tStart, tEnd;
-    long lv = (long)v;
-    long sqtv = isqrtLong(lv);
-
     // Phase 1: enumerate work items serially
-    std::vector<LFWorkItem> dsumItems;
-    std::vector<LFWorkItem> bruteItems;
-    dsumItems.reserve(1024);
-
-    Int128 Ap = v + 1;
-    Int128 end1 = iqrtLong(96 * x * C * C * C);
-
-    while (Ap >= 2 * D && Ap >= end1) {
-        Int128 Bp = Ap;
-        Int128 A = Ap - 2 * (Ap / (2 * D));
-        long lA = (long)A;
-        Int128 end2 = icbrtLong(48 * x * C * C * C / A);
-
-        while (Bp >= 2 * D && Bp >= end2) {
-            Int128 B = Bp - 2 * (Bp / (2 * D));
-            long lB = (long)B;
-            long a = icbrtLong((Int128)lA * lA * lA * lA / ((Int128)6 * x));
-            long b = icbrtLong((Int128)lA * lB * lB * lB / ((Int128)6 * x));
-
-            Int128 Delta = (1 + sqtv / iMax(2 * a, 2 * b)) * iMax(2 * a, 2 * b);
-            dsumItems.push_back({A, Ap, B, Bp, Delta, 1, a, b, (A == B ? 1 : 2)});
-            Bp = B;
-        }
-        bruteItems.push_back({A, Ap, 1, Bp, (Int128)sqtv + 1, 0, 0, 0, 2});
-        Ap = A;
-    }
-    bruteItems.push_back({1, Ap, 1, Ap, (Int128)sqtv + 1, 0, 0, 0, 1});
+    std::vector<LFWorkItem> dsumItems, bruteItems;
+    largeFreeTiles(x, v, C, D, dsumItems, bruteItems);
 
     long nds = (long)dsumItems.size();
     long nbr = (long)bruteItems.size();
@@ -361,13 +325,8 @@ static Int128 largeFreeImpl(Int128 x, Int128 v, bool profile, long C, long D) {
     return S;
 }
 
-static inline bool htWideArithmeticEnabled(Int128 x) {
-    static const Int128 kOneE23 = (Int128)1000000000000LL * (Int128)100000000000LL;
-    return x > kOneE23;
-}
-
 static Int128 largeFree(Int128 x, Int128 v, bool profile, long C, long D) {
-    if (htWideArithmeticEnabled(x))
+    if (htWideArithmeticEnabled(x, v))
         return largeFreeImpl<true>(x, v, profile, C, D);
     return largeFreeImpl<false>(x, v, profile, C, D);
 }
@@ -377,8 +336,9 @@ static Int128 largeFree(Int128 x, Int128 v, bool profile, long C, long D) {
 // ============================================================================
 
 static Int128 bruteM(Int128 x) {
-    // For large enough x, use the O(x^{2/3}) implementation
-    if (x >= 100000000)
+    // Hurst needs a full stencil strictly below its initial split.
+    if (x >= 100000000 && UInt64(MertensHurstDefaultNuRatio() * isqrt128(x)) >
+                          SegmentedMobiusSieveCore::STENCIL_PERIOD)
         return (Int128)MertensHurst((UInt128)x);
 
     return (Int128)MertensSieve((UInt64)x);
@@ -424,15 +384,15 @@ static void sArr(
                       threadTabla[omp_get_thread_num()]);
     END_PROFILE(sarrFactblock);
 
-    // 64-bit fast path check
-    int use64 = ((uI)x <= (uI)(ulong)-1);
+    // The next multiple in the quotient correction can reach x + r.
+    const bool use64 = (uI)x + r0 + bigDelta - 1 <= UINT64_MAX;
     ulong lx = use64 ? (ulong)x : 0;
 
     START_PROFILE();
 #ifdef USE_GPU
     // GPU offload (MHT_GPU_FACSUM): compute every FacToSumMu value on the GPU,
     // then form the per-task prefix sums on the CPU (cheap). 64-bit only.
-    if (use64 && gpu::useFacsum() && gpu::numDevices() > 0) {
+    if (use64 && gpu::useFacsum() && !gpu::useOverlap() && gpu::numDevices() > 0) {
         // Output buffer: a shared (zero-copy) buffer when available, else heap.
         static int64_t* gpuVal = nullptr;
         static long gpuValCap = 0;
@@ -682,7 +642,8 @@ static Int128 largeNonFreePipelined(Int128 x, long v, long u, int ntasks, bool p
 static Int128 largeNonFree(Int128 x, long v, long u, int ntasks, bool profile, Int64 sarrCapBytes) {
 #ifdef USE_GPU
     // 64-bit only (the GPU FacToSumMu path); fall back to CPU otherwise.
-    if (gpu::usePipeline() && gpu::numDevices() > 0 && ((uI)x <= (uI)(ulong)-1))
+    if (gpu::usePipeline() && !gpu::useOverlap() && gpu::numDevices() > 0
+        && (uI)x + u <= UINT64_MAX)
         return largeNonFreePipelined(x, v, u, ntasks, profile, sarrCapBytes);
 #endif
     timeval tStart, tEnd;
@@ -716,7 +677,7 @@ static Int128 largeNonFree(Int128 x, long v, long u, int ntasks, bool profile, I
     PrimFact* sarrFun = nullptr;
     ulong* sarrSqfprod = nullptr;
 #ifdef USE_GPU
-    if (gpu::useFacsum() && ((uI)x <= (uI)(ulong)-1) && gpu::numDevices() > 0) {
+    if (gpu::useFacsum() && !gpu::useOverlap() && ((uI)x <= (uI)(ulong)-1) && gpu::numDevices() > 0) {
         sarrFun = (PrimFact*)gpu::sharedAlloc(bigDelta * sizeof(PrimFact));
         sarrSqfprod = (ulong*)gpu::sharedAlloc(bigDelta * sizeof(ulong));
         sarrShared = (sarrFun && sarrSqfprod);
@@ -749,7 +710,7 @@ static Int128 largeNonFree(Int128 x, long v, long u, int ntasks, bool profile, I
         Int8 muN;
 
         // Quotient predictor for x/n (n decreasing)
-        int use64 = ((uI)x <= (uI)(ulong)-1);
+        const bool use64 = (uI)x + u <= UINT64_MAX;
         ulong lxLnf = use64 ? (ulong)x : 0;
         long qCur  = use64 ? (long)(lxLnf / (ulong)u) : (long)(x / u);
         long qPrev = use64 ? (long)(lxLnf / (ulong)(u + 1)) : (long)(x / (u + 1));

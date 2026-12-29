@@ -1,9 +1,10 @@
 CXX      ?= clang++
-BREW     := $(shell brew --prefix 2>/dev/null || echo /opt/homebrew)
+export SDKROOT ?= $(shell xcrun --sdk macosx --show-sdk-path)
 
 # Division-free mode: quotient cache on x86 (e.g. 2019 Mac Pro), direct
 # division on ARM — same auto-detection as the other Makefiles.
 UNAME_M  := $(shell uname -m)
+BREW     ?= $(if $(filter arm64,$(UNAME_M)),/opt/homebrew,/usr/local)
 ifeq ($(UNAME_M),x86_64)
     DIVISION_FREE ?= 1
 else
@@ -40,7 +41,7 @@ $(BUILDDIR)/gpu_s2.o: $(MH)/gpu_s2.mm $(MH)/gpu_s2.h
 
 $(BUILDDIR)/mertens_gpu: $(BUILDDIR)/gpu_s2.o $(MH)/MertensHurst.cpp $(MH)/main.cpp \
                          $(SIEVE)/SegmentedMobiusSieve.cpp \
-                         $(wildcard $(MH)/*.h) $(wildcard $(SIEVE)/*.h)
+	                         $(wildcard $(MH)/*.h) $(wildcard $(SIEVE)/*.h) ../../MertensHurst/src/S1Bounds.h
 	$(CXX) $(BASEFLAGS) $(OMPFLAGS) -DUSE_GPU_S2=1 -I$(MH) -I$(SIEVE) \
 	    $(MH)/MertensHurst.cpp $(SIEVE)/SegmentedMobiusSieve.cpp $(MH)/main.cpp \
 	    $(BUILDDIR)/gpu_s2.o -o $@ $(OMPLINK) $(MTLLINK)

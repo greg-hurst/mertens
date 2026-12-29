@@ -6,16 +6,16 @@
 // S2 computes: sum_{k in range} mu(k) * S2_term(floor(n/k))
 //
 // Two precision levels:
-//   64-bit  (update_S2):      for n/k fitting in 64 bits (~96% of work)
-//   128-bit (update_S2_128):  for the largest n/k values (~4% of work)
+//   64-bit  (update_S2):      n <= 10^18
+//   128-bit (update_S2_128):  n > 10^18
 //
 // The 128-bit path further splits into:
 //   - "small" range (k <= cbrt(2n)): uses actual 128-bit division
 //   - transition range: uses the alternating +4/+2 quotient predictor
 //   - far range: uses two independent fixed-residue step-6 predictors
 //
-// Both paths exploit the 10-mode S2_term system to skip vanishing terms,
-// and iterate only over odd k coprime to 6 (since mu(k)=0 for even k and k≡3 mod 6).
+// Both paths exploit the 10-mode S2_term system to combine multiples
+// of 2 and 3, and iterate only over k coprime to 6.
 // ============================================================================
 
 #include "types.h"
@@ -28,10 +28,9 @@
 // ============================================================================
 // S2_term: 10-mode quotient transformation for S2 summation.
 //
-// S2_term<Mode>(q) computes the number of integers in [1, q] that survive
-// a particular subset of the inclusion-exclusion cancellation, parameterized
-// by Mode in {0..9}. Higher modes exploit more cancellation (fewer surviving
-// terms), and are used in sub-ranges where those cancellations are guaranteed.
+// S2_term<Mode>(q) computes the inclusion-exclusion coefficient of mu(k)
+// for a particular range of k, parameterized by Mode in {0..9}.
+// The coefficient can be negative.
 // ============================================================================
 
 template<int Mode, typename T>
@@ -389,10 +388,9 @@ static inline void update_S2_128_impl(
 // ============================================================================
 // 128-bit S2: public entry point
 //
-// Half=true:  parity decomposition — odd-only sum over the main range plus
-//             a short even tail, giving 8 mode boundaries from the
-//             interleaving of nu and nu2 thresholds.
-// Half=false: no parity split (even k), 4-mode split using nu boundaries only.
+// Half=true:  parity decomposition pairs k with 2k, giving 8 ranges
+//             from the interleaving of nu and nu2 thresholds.
+// Half=false: no parity split (unpaired k), 4-mode split using nu boundaries only.
 // ============================================================================
 
 template<bool Half>
@@ -440,7 +438,7 @@ static inline Int64 update_S2_wheel6(UInt64 n, UInt64 L1, UInt64 x1, UInt64 x2,
     i += (i % 3 == 0) ? 2 : 0;
 
     // Quotient helpers: compute floor(n/d) as Int64 for signed S2_term arithmetic.
-    // Quotients are always non-negative and bounded by n < 10^18 < Int64 max.
+    // Quotients are always non-negative and bounded by n <= 10^18 < Int64 max.
     auto sdiv = [n](UInt64 d) -> Int64 { return static_cast<Int64>(n / d); };
 
     // The unrolled segments below multiply by Mu[..] unconditionally, even
